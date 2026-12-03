@@ -1,0 +1,670 @@
+import hmac
+import os
+import time
+from copy import deepcopy
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
+
+from backend.merge_engine.blood_bank_engine import get_blood_bank_state
+from backend.merge_engine.engine import merge_engine
+from backend.merge_engine.models import CaseCapsule
+from backend.merge_engine.prompt_engine import calculate_clinical_metrics
+
+from . import carbon, copilot, incidents
+from .breathenet_engine import CRITICAL, N1, N2, evaluate, public_room
+from .database import append, rows, session, verify
+from .security import canonical_json, compute_hmac
+
+router = APIRouter(prefix="/api")
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Packet(Model):
+    node: Literal["node_breathe_1", "node_breathe_2"]
+    seq: int = Field(ge=0, lt=2**63, strict=True)
+    ts: float = Field(ge=0, lt=1e11)
+    payload: dict
+    sig: str = Field(
+        max_length=128,
+        validation_alias=AliasChoices("sig", "signature", "hmac_signature"),
+    )
+
+
+ADC = Annotated[float, Field(ge=0, le=4095)]
+
+
+class Common(Model):
+    ready: bool = True
+    queue: int = Field(0, ge=0, le=200)
+    sos: bool = False
+
+
+class Air(Common):
+    mq135: ADC
+    mq135_base: ADC = 0
+    temp_c: float | None = Field(None, ge=-50, le=100)
+    rh_pct: float | None = Field(None, ge=0, le=100)
+    flame: bool = False
+    ldr_pct: float = Field(0, ge=0, le=100)
+    servo_actual: int | None = Field(None, ge=0, le=90)
+    uid: str | None = Field(None, max_length=32)
+
+
+class Load(Common):
+    mq3: ADC
+    mq3_base: ADC = 0
+    sound_rms: ADC = 0
+    sound_rms_base: ADC = 0
+    current_a: float | None = Field(None, ge=0, le=100)
+    voltage_v: float = Field(230, gt=0, le=250)
+    dc: bool = False
+    meter_ok: bool = True
+    fan_actual: bool | None = None
+    lat: float | None = Field(None, ge=-90, le=90)
+    lng: float | None = Field(None, ge=-180, le=180)
+    gps_fix: Literal["GPS", "CACHED_ANCHOR"] = "CACHED_ANCHOR"
+
+
+class Batch(Model):
+    packets: list[Packet] = Field(min_length=1, max_length=200)
+
+
+class Control(Model):
+    fan_relay: Literal[0, 1] | None = None
+    servo_angle: int | None = Field(None, ge=0, le=90)
+    auto_mode: bool = False
+
+
+class Scan(Model):
+    uid: str = Field(min_length=1, max_length=32)
+    reset: bool = False
+
+
+class Scenario(Model):
+    scenario: Literal["NORMAL", "SMOKE", "ALCOHOL", "FIRE", "STALE_AIR", "RECOVERY"]
+
+
+class Sale(Model):
+    credits: float = Field(gt=0)
+    buyer: str = Field(min_length=1, max_length=100)
+    action: Literal["SELL", "RETIRE"]
+
+
+class Run(Model):
+    mode: Literal["baseline", "optimized"] = Field(
+        validation_alias=AliasChoices("mode", "run_type")
+    )
+
+
+class Ask(Model):
+    question: str = Field(min_length=1, max_length=500)
+    domain: Literal["ALL", "AIR", "CARBON", "EMERGENCY"] = "ALL"
+
+
+class Toggle(Model):
+    offline: bool
+
+
+class Assign(Model):
+    ambulance_id: str
+
+
+class Delay(Model):
+    hours: float = Field(gt=0, le=168)
+
+
+def key(node, demo):
+    return (
+        "isolated-drill-" + node if demo else os.getenv("TRIARCH_KEY_" + node[-1], "")
+    )
+
+
+def devices(db, demo):
+    found = {r["node"]: r for r in rows(db, "SELECT * FROM devices")}
+    result = []
+    for node in (N1, N2):
+        row = found.get(
+            node, dict(node=node, last_seq=None, last_seen=None, sig_failures=0)
+        )
+        row["status"] = (
+            "SIMULATED"
+            if demo and row["last_seen"]
+            else "ONLINE"
+            if time.time() - (row["last_seen"] or 0) < 20
+            else "OFFLINE"
+        )
+        result.append(row)
+    return result
+
+
+def audit(db, s):
+    stats = dict(
+        db.execute(
+            "SELECT count(*) FILTER(WHERE sig_ok=1) verified,count(*) FILTER(WHERE sig_ok=0) rejected FROM readings"
+        ).fetchone()
+    )
+    return dict(**verify(db, s), **stats)
+
+
+def accept(db, s, packet):
+    node, seq, ts, p, sig = (
+        packet.node,
+        packet.seq,
+        packet.ts,
+        packet.payload,
+        packet.sig,
+    )
+    secret = key(node, s["source"] == "simulated")
+    if not secret:
+        return 503, "Node key not provisioned"
+    db.execute("INSERT OR IGNORE INTO devices(node) VALUES(?)", (node,))
+    try:
+        valid = sig.isascii() and hmac.compare_digest(
+            compute_hmac(secret, node, seq, ts, p), sig
+        )
+    except ValueError:
+        return 422, "Non-finite payload"
+    if not valid:
+        append(db, "bad_signature", p, node, seq, ts, sig, False)
+        db.execute(
+            "UPDATE devices SET sig_failures=sig_failures+1 WHERE node=?", (node,)
+        )
+        return 401, "Invalid signature"
+    if (
+        seq
+        <= db.execute("SELECT last_seq FROM devices WHERE node=?", (node,)).fetchone()[
+            0
+        ]
+    ):
+        append(db, "replay", dict(node=node, seq=seq))
+        return 409, "Sequence already processed"
+    try:
+        data = (
+            (Air if node == N1 else Load)
+            .model_validate(p)
+            .model_dump(exclude_none=True)
+        )
+    except ValidationError as e:
+        return 422, str(e)
+    if node == N2 and ("lat" in data) != ("lng" in data):
+        return 422, "Send coordinates together"
+    if data.get("gps_fix") == "GPS" and "lat" not in data:
+        return 422, "GPS fix requires coordinates"
+    if s["source"] != "simulated" and ts > time.time() + 30:
+        return 422, "Synchronise the node clock before sending future samples"
+    if ts < s["nodes"].get(node, {}).get("ts", 0):
+        return 409, "Older sample timestamp"
+    append(db, "sample", p, node, seq, ts, sig, True)
+    db.execute(
+        "UPDATE devices SET last_seq=?,last_seen=? WHERE node=?",
+        (seq, time.time(), node),
+    )
+    old = s["hazard_state"]
+    flag = evaluate(s, node, data, ts)
+    if flag:
+        incidents.trigger(db, s, flag)
+    if data.get("uid"):
+        try:
+            incidents.scan(db, s, data["uid"])
+        except HTTPException as exc:
+            append(db, "badge_declined", dict(reason=exc.detail))
+    if node == N2:
+        carbon.measure(db, s, data, ts)
+    if old != s["hazard_state"]:
+        append(db, "room_" + s["hazard_state"].lower(), dict(score=s["score"]))
+    db.execute(
+        "INSERT INTO breathenet_telemetry VALUES(NULL,?,?,?,?,?,?)",
+        (
+            ts,
+            node,
+            "A",
+            s["score"],
+            s["hazard_state"],
+            canonical_json(dict(s["nodes"], cmd=s["cmd"])),
+        ),
+    )
+    return 201, "accepted"
+
+
+async def restore():
+    for demo in (False, True):
+        with session(demo, False) as (_, s):
+            incidents.publish(s)
+            if not s["incident"] and s.get("closed_id"):
+                dispatch = incidents.coordinator(demo)
+                dispatch.active_emergency.update(
+                    status="CLOSED", patient_id=None, assigned_ambulance_id=None
+                )
+                dispatch.active_offers.clear()
+            if s.get("assigned") and s["incident"]:
+                await incidents.coordinator(demo).respond_to_offer_atomic(
+                    s["incident"]["capsule"]["patient_id"], s["assigned"], "ACCEPT"
+                )
+
+
+async def notify(demo, old=None, previous=None):
+    from backend.merge_engine.service import broadcast_ws
+
+    with session(demo, False) as (db, s):
+        room = public_room(s)
+        impact = {
+            **carbon.summary(db, s),
+            "total_credits": carbon.wallet(db)["total_credits"],
+        }
+        ledger = audit(db, s)
+    if s.get("closed_id") and not s["incident"]:
+        dispatch = incidents.coordinator(demo)
+        if dispatch.active_emergency.get("status") != "CLOSED":
+            dispatch.reset_demo()
+            dispatch.active_emergency.update(
+                status="CLOSED", patient_id=None, assigned_ambulance_id=None
+            )
+            dispatch.active_offers.clear()
+    if s.get("closed_id") and not demo:
+        merge_engine.patient_baselines.pop(s["closed_id"], None)
+
+    if s["incident"] and s["incident"] != previous:
+        incidents.publish(s)
+        await broadcast_ws("SOS_TRIGGERED", s["incident"])
+    if old != s["hazard_state"] and s["hazard_state"] in CRITICAL | {"DEGRADED_AIR"}:
+        await broadcast_ws("BREATHENET_ALERT", room)
+    await broadcast_ws("TELEMETRY_TICK", room)
+    await broadcast_ws("CARBON_UPDATE", dict(impact, source=s["source"]))
+    await broadcast_ws("LEDGER_UPDATE", dict(ledger, source=s["source"]))
+
+
+def room_status(db, s):
+    c = carbon.summary(db, s)
+    room = public_room(s)
+    return dict(
+        room,
+        exposure_hours_avoided=c["derived_mitigation_hours"],
+        power_w=c["power_w"],
+        **room["cmd"],
+    )
+
+
+@router.get("/time")
+def clock():
+    return {"server_time": time.time()}
+
+
+@router.post("/ingest", status_code=201)
+async def ingest(packet: Packet):
+    with session() as (db, s):
+        old, prev = s["hazard_state"], deepcopy(s["incident"])
+        code, msg = accept(db, s, packet)
+        result = public_room(s)
+    if code != 201:
+        raise HTTPException(code, msg)
+    await notify(False, old, prev)
+    return dict(
+        status=msg,
+        cmd=result["cmd"],
+        score=result["score"],
+        hazard_state=result["hazard_state"],
+        alarm=bool(s["incident"]),
+    )
+
+
+def accept_batch(db, s, packets):
+    # Preserve each sender's sequence, interleave independent senders by capture time.
+    streams = {
+        n: sorted(
+            [p for p in packets if p.node == n], key=lambda p: p.seq, reverse=True
+        )
+        for n in (N1, N2)
+    }
+    results = []
+    while any(streams.values()):
+        p = min((v for v in streams.values() if v), key=lambda v: v[-1].ts).pop()
+        code, msg = accept(db, s, p)
+        results.append(dict(node=p.node, seq=p.seq, status=code, detail=msg))
+    count = sum(r["status"] == 201 for r in results)
+    append(db, "batch_sync", dict(accepted=count, rejected=len(results) - count))
+    return count, results
+
+
+@router.post("/ingest/batch")
+async def batch(
+    body: Batch | Annotated[list[Packet], Field(min_length=1, max_length=200)],
+):
+    packets = body.packets if isinstance(body, Batch) else body
+    with session() as (db, s):
+        old, prev = s["hazard_state"], deepcopy(s["incident"])
+        count, results = accept_batch(db, s, packets)
+    await notify(False, old, prev)
+    return dict(
+        accepted=count,
+        rejected=len(results) - count,
+        results=results,
+        cmd=public_room(s)["cmd"],
+    )
+
+
+@router.get("/devices")
+def nodes(demo: bool = False):
+    with session(demo, False) as (db, s):
+        return devices(db, demo)
+
+
+@router.get("/breathenet/status")
+def status(demo: bool = False):
+    with session(demo, False) as (db, s):
+        return room_status(db, s)
+
+
+@router.post("/breathenet/control")
+async def control(body: Control, demo: bool = False):
+    with session(demo) as (db, s):
+        if public_room(s)["cmd"]["hold"] and not body.auto_mode:
+            raise HTTPException(
+                409, "Control held while readings are incomplete, stale or under alarm."
+            )
+        s["cmd"].update(body.model_dump(exclude_none=True))
+        append(db, "control", s["cmd"])
+    await notify(demo, s["hazard_state"], s["incident"])
+    return s["cmd"]
+
+
+@router.post("/breathenet/calibrate")
+def calibrate(demo: bool = False):
+    with session(demo) as (db, s):
+        if public_room(s)["hazard_state"] != "OPTIMAL" or s["incident"]:
+            raise HTTPException(
+                409,
+                "Use a stable normal room with both nodes reporting and no open alarm.",
+            )
+        s["base"] = {
+            k: s["nodes"][node][k]
+            for k, node in [("mq135", N1), ("mq3", N2), ("sound_rms", N2)]
+        }
+        append(db, "calibrated", s["base"])
+        return s["base"]
+
+
+@router.post("/breathenet/sos")
+async def sos(demo: bool = False):
+    with session(demo) as (db, s):
+        incidents.trigger(db, s, "MANUAL_SOS")
+    await notify(demo, s["hazard_state"])
+    return s["incident"]
+
+
+@router.post("/breathenet/rfid-scan")
+async def badge(body: Scan, demo: bool = False):
+    with session(demo) as (db, s):
+        incidents.scan(db, s, body.uid, body.reset)
+        if not s["incident"]:
+            s.pop("assigned", None)
+    await notify(demo, s["hazard_state"])
+    return s["badge"]
+
+
+def simulate(db, s, scenario, cycles, buffer=None):
+    s["scenario"] = scenario
+    for _ in range(cycles):
+        ts = s.get("sim_time", int(time.time()) - 305) + 5
+        s["sim_time"] = ts
+        step = s.get("step", 0) + 1
+        s["step"] = step
+        cmd = s["cmd"]
+        air = {
+            "mq135": {"SMOKE": 890, "STALE_AIR": 520, "RECOVERY": 480}.get(
+                scenario, 185 + step % 12
+            ),
+            "mq135_base": 180,
+            "temp_c": 27.4,
+            "rh_pct": 58,
+            "flame": scenario == "FIRE",
+            "ldr_pct": 68,
+            "servo_actual": cmd["servo_angle"],
+        }
+        load = {
+            "mq3": 830 if scenario == "ALCOHOL" else 131 + step % 8,
+            "mq3_base": 125,
+            "sound_rms": 44,
+            "sound_rms_base": 40,
+            "current_a": round(0.16 + 0.17 * cmd["fan_relay"] + 0.003 * (step % 7), 3),
+            "fan_actual": bool(cmd["fan_relay"]),
+        }
+        for n, p in [(N1, air), (N2, load)]:
+            sig = compute_hmac(key(n, True), n, step, ts, p)
+            packet = Packet(node=n, seq=step, ts=ts, payload=p, sig=sig)
+            if buffer is not None:
+                buffer.append(packet)
+                continue
+            code, msg = accept(db, s, packet)
+            if code != 201:
+                raise HTTPException(code, msg)
+    s["last_tick"] = time.time()
+
+
+@router.post("/breathenet/simulate-hazard")
+async def scenario(body: Scenario):
+    with session(True) as (db, s):
+        old, prev = s["hazard_state"], deepcopy(s["incident"])
+        simulate(db, s, body.scenario, 4 if body.scenario == "NORMAL" else 3)
+    await notify(True, old, prev)
+    return public_room(s)
+
+
+@router.post("/demo/reconnect")
+async def reconnect():
+    # Reuse the actual ordered ingestion path, including one duplicate retry.
+    with session(True) as (db, s):
+        old, prev = s["hazard_state"], deepcopy(s["incident"])
+        pending = []
+        simulate(db, s, s.get("scenario", "NORMAL"), 4, pending)
+        accepted, results = accept_batch(db, s, list(reversed(pending)) + [pending[0]])
+    await notify(True, old, prev)
+    return dict(accepted=accepted, rejected=len(results) - accepted)
+
+
+@router.post("/demo/tick")
+async def tick():
+    with session(True) as (db, s):
+        if time.time() - s.get("last_tick", 0) < 4.8:
+            return {"advanced": False}
+        old, prev = s["hazard_state"], deepcopy(s["incident"])
+        simulate(db, s, s.get("scenario", "NORMAL"), 1 if s["nodes"] else 60)
+    await notify(True, old, prev)
+    return {"advanced": True}
+
+
+@router.post("/resilience/toggle")
+def toggle(body: Toggle, demo: bool = False):
+    with session(demo) as (db, s):
+        s["offline"] = body.offline
+        append(db, "wan_drill", body.model_dump())
+        return body
+
+
+@router.get("/carbon/summary")
+def summary(demo: bool = False):
+    with session(demo, False) as (db, s):
+        return carbon.summary(db, s)
+
+
+@router.get("/carbon/wallet")
+def wallet(demo: bool = False):
+    with session(demo, False) as (db, s):
+        return carbon.wallet(db)
+
+
+@router.post("/carbon/sale")
+def sale(body: Sale, demo: bool = False):
+    with session(demo) as (db, s):
+        if not verify(db, s)["valid"]:
+            raise HTTPException(409, "Resolve the ledger check before spending.")
+        return carbon.transact(db, body.credits, body.buyer, body.action)
+
+
+@router.post("/runs/start")
+def start(body: Run, demo: bool = False):
+    with session(demo) as (db, s):
+        if db.execute("SELECT 1 FROM runs WHERE stop IS NULL").fetchone():
+            raise HTTPException(409, "Stop the open run first.")
+        db.execute("INSERT INTO runs VALUES(NULL,?,?,NULL)", (body.mode, time.time()))
+        append(db, "run_started", body.model_dump())
+        return carbon.compare(db)[0]
+
+
+@router.post("/runs/stop")
+def stop(demo: bool = False):
+    with session(demo) as (db, s):
+        if not db.execute(
+            "UPDATE runs SET stop=? WHERE stop IS NULL", (time.time(),)
+        ).rowcount:
+            raise HTTPException(409, "No open run.")
+        append(db, "run_stopped", {})
+        return carbon.compare(db)[0]
+
+
+@router.get("/runs/compare")
+def compare(demo: bool = False):
+    with session(demo, False) as (db, s):
+        return carbon.compare(db)
+
+
+@router.get("/ledger/verify")
+def check(demo: bool = False):
+    with session(demo, False) as (db, s):
+        return audit(db, s)
+
+
+@router.get("/ledger/records")
+def records(demo: bool = False):
+    with session(demo, False) as (db, s):
+        return rows(
+            db,
+            "SELECT id,node,seq,ts,kind,sig_ok,prev_hash,record_hash FROM readings ORDER BY id DESC LIMIT 60",
+        )
+
+
+@router.post("/ledger/tamper_demo")
+def tamper(demo: bool = False):
+    with session(demo) as (db, s):
+        if not s.pop("tamper", None):
+            row = db.execute(
+                "SELECT id FROM readings WHERE length(sig)>0 ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                raise HTTPException(409, "Collect a signed reading first.")
+            s["tamper"] = row[0]
+        return audit(db, s)
+
+
+@router.post("/copilot/ask")
+async def ask(body: Ask, demo: bool = False):
+    with session(demo, False) as (db, s):
+        context = copilot.facts(db, s)
+    result = await copilot.answer(body.question, body.domain, context, s["offline"])
+    with session(demo) as (db, s):
+        db.execute(
+            "INSERT INTO recs VALUES(NULL,?,?,?)",
+            (time.time(), result["evaluation_source"], result["answer"]),
+        )
+    return result
+
+
+@router.post("/response/assign")
+async def assign(body: Assign, demo: bool = False):
+    d = incidents.coordinator(demo)
+    with session(demo, False) as (_, s):
+        if not s["incident"] or body.ambulance_id not in d.active_offers:
+            raise HTTPException(409, "Select an offered unit for an open incident.")
+    result = await d.respond_to_offer_atomic(
+        s["incident"]["capsule"]["patient_id"], body.ambulance_id, "ACCEPT"
+    )
+    if not result["success"]:
+        raise HTTPException(409, result["message"])
+    with session(demo) as (db, s):
+        s["assigned"] = body.ambulance_id
+        append(db, "demo_unit_assigned", body.model_dump())
+    return result
+
+
+@router.post("/response/delay")
+async def delay(body: Delay, demo: bool = False):
+    with session(demo) as (db, s):
+        if not s["incident"]:
+            raise HTTPException(409, "No open SOS")
+        s["incident"]["capsule"]["time_to_help"] = body.hours
+        incidents.sign(db, s)
+    await notify(demo, s["hazard_state"])
+    return s["incident"]
+
+
+@router.get("/overview")
+def overview(demo: bool = False):
+    from backend.merge_engine.service import hospital_capacity_state
+
+    with session(demo, False) as (db, s):
+        room = room_status(db, s)
+        inc = s["incident"]
+        patients = [] if demo else list(merge_engine.get_all_patients())
+        if demo and inc:
+            patients = [CaseCapsule(**inc["capsule"])]
+        queue = []
+        for patient in patients:
+            metrics = calculate_clinical_metrics(patient)
+            queue.append(
+                dict(
+                    id=patient.patient_id,
+                    name=patient.patient_name,
+                    priority=metrics["priority_score"],
+                    hours=patient.time_to_help,
+                    color=patient.triage_color,
+                )
+            )
+        return dict(
+            room=room,
+            devices=devices(db, demo),
+            carbon=carbon.summary(db, s),
+            wallet=carbon.wallet(db),
+            runs=carbon.compare(db),
+            ledger=audit(db, s),
+            events=rows(
+                db,
+                "SELECT id,ts,kind,node,record_hash,CASE WHEN kind='batch_sync' THEN payload_json END AS detail FROM readings WHERE kind NOT IN ('sample','credit') ORDER BY id DESC LIMIT 20",
+            ),
+            history=rows(
+                db,
+                "SELECT ts,score FROM breathenet_telemetry WHERE node=? ORDER BY id DESC LIMIT 30",
+                (N2,),
+            )[::-1],
+            dispatch=incidents.coordinator(demo).get_state(),
+            blood=get_blood_bank_state(),
+            capacity=hospital_capacity_state,
+            queue=sorted(queue, key=lambda x: -x["priority"]),
+        )
+
+
+def room_evaluation(capsule):
+    hours = capsule.time_to_help
+    mode = (
+        "ACUTE_STABILIZATION"
+        if hours <= 0.5
+        else "PROLONGED_FIELD_CARE"
+        if hours >= 24
+        else "TACTICAL_STANDARD"
+    )
+    return dict(
+        patient_id=capsule.patient_id,
+        clinical_summary="Building SOS. Patient condition is unknown.",
+        red_flag_triggers=capsule.red_flags,
+        protocol_mode=mode,
+        evaluation_source="deterministic_local",
+        triage_level="IMMEDIATE_RED",
+        priority_score=calculate_clinical_metrics(capsule)["priority_score"],
+        action_steps=[
+            "Follow the site emergency plan and call local emergency services from safety.",
+            "Confirm location, people affected and resource availability with a responder.",
+        ],
+    )

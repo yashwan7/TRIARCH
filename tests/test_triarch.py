@@ -1,0 +1,292 @@
+"""Integration tests use disposable databases and never contact emergency services."""
+
+import hashlib
+import hmac
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.merge_engine.capsule_security import verify_capsule
+from backend.merge_engine.service import app, dispatch_coordinator, merge_engine
+from backend.triarch_hub import incidents
+from backend.triarch_hub.breathenet_engine import N1, N2, score_room
+from backend.triarch_hub.database import session
+from backend.triarch_hub.security import compute_hmac
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRIARCH_DB", str(tmp_path / "test.db"))
+    monkeypatch.setenv("TRIARCH_KEY_1", "test-one")
+    monkeypatch.setenv("TRIARCH_KEY_2", "test-two")
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:1")
+    monkeypatch.delenv("TRIARCH_LEGACY_DEMO", raising=False)
+    for name, empty in [
+        ("patient_baselines", {}),
+        ("processed_signatures", {}),
+        ("medication_history", {}),
+        ("incident_timeline", []),
+    ]:
+        monkeypatch.setattr(merge_engine, name, empty)
+    dispatch_coordinator.reset_demo()
+    with TestClient(app) as c:
+        yield c
+    dispatch_coordinator.reset_demo()
+
+
+def packet(node, seq, ts, **changes):
+    p = (
+        dict(mq135=200, mq135_base=200, temp_c=26, rh_pct=50, ldr_pct=65)
+        if node == N1
+        else dict(mq3=180, mq3_base=180, current_a=0.2, sound_rms=0)
+    )
+    p.update(changes)
+    key = "test-one" if node == N1 else "test-two"
+    return dict(
+        node=node, seq=seq, ts=ts, payload=p, sig=compute_hmac(key, node, seq, ts, p)
+    )
+
+
+def send(c, *args, **kw):
+    r = c.post("/api/ingest", json=packet(*args, **kw))
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_score_boundaries_and_baselines():
+    assert score_room(dict(mq135=230, mq3=75), dict(mq135=300, mq3=75))[:2] == (
+        100,
+        "OPTIMAL",
+    )
+    assert score_room(dict(mq135=400), {})[:2] == (55, "DEGRADED_AIR")
+    assert score_room(dict(mq3=501), {})[:2] == (75, "CRITICAL_GAS")
+    assert score_room(dict(flame=True), {})[:2] == (10, "CRITICAL_FIRE")
+    assert score_room(dict(mq135=400, mq3=350, temp_c=45, sound_rms=300), {})[0] == 0
+
+
+def test_wire_compatibility():
+    body = {"z": 2, "a": "air"}
+    msg = b'node_breathe_1|7|100.125|{"a":"air","z":2}'
+    assert (
+        compute_hmac("key", N1, 7, 100.125, body)
+        == hmac.new(b"key", msg, hashlib.sha256).hexdigest()
+    )
+
+
+def test_auth_replay_and_tamper_copy(client):
+    t = int(time.time())
+    p = packet(N1, 1, t)
+    assert client.post("/api/ingest", json=p).status_code == 201
+    assert client.post("/api/ingest", json=p).status_code == 409
+    p["payload"]["mq135"] += 1
+    assert client.post("/api/ingest", json=p).status_code == 401
+    assert client.get("/api/devices").json()[0]["sig_failures"] == 1
+    record = client.get("/api/ledger/records").json()[0]
+    assert record["sig_ok"] == 0
+    pristine = client.get("/api/ledger/verify").json()
+    assert pristine["valid"]
+    client.post("/api/ledger/tamper_demo")
+    changed = client.get("/api/ledger/verify").json()
+    assert not changed["valid"] and changed["tampered_record_id"] == record["id"]
+    assert client.post("/api/ledger/tamper_demo").json() == pristine
+    with session() as (db, _):
+        db.execute("UPDATE readings SET payload_json='{}' WHERE id=1")
+    assert client.get("/api/ledger/verify").json()["tampered_record_id"] == 1
+
+
+def test_signed_sos_websocket_badge_and_restart(client):
+    t = int(time.time()) - 6
+    with session() as (db, _):
+        db.executemany(
+            "INSERT INTO rfid_badges VALUES(?,?,?,?,'','A',0)",
+            [("01", "RESIDENT", "Test", "O+"), ("02", "RESPONDER", "Warden", "")],
+        )
+    send(client, N1, 1, t, flame=True)
+    send(client, N2, 1, t, lat=12.935, lng=77.622, gps_fix="GPS")
+    assert client.get("/api/breathenet/status").json()["incident"] is None
+    with client.websocket_connect("/ws") as ws:
+        assert ws.receive_json()["type"] == "INIT_STATE"
+        result = send(client, N1, 2, t + 5, flame=True)
+        assert result["cmd"]["hold"] and result["score"] <= 10
+        assert ws.receive_json()["type"] == "SOS_TRIGGERED"
+    case = client.get("/api/patients").json()[0]
+    cap = case["capsule"]
+    assert (
+        case["triage_badge"] == "RED"
+        and verify_capsule(cap)[1]
+        and cap["vitals"]["spo2"] is None
+    )
+    assert cap["gps"]["lng"] == 77.622
+    assert (
+        client.get("/api/dispatch/state").json()["active_emergency"]["patient_id"]
+        == cap["patient_id"]
+    )
+    send(client, N1, 3, t + 6, flame=True, uid="01")
+    assert len(client.get("/api/patients").json()) == 1
+    room = client.get("/api/breathenet/status").json()
+    assert (
+        room["incident"]["blood_group"] == "O+"
+        and verify_capsule(room["incident"]["capsule"])[1]
+    )
+    assert (
+        client.get("/api/patients/" + cap["patient_id"]).json()["evaluation"][
+            "protocol_mode"
+        ]
+        == "ACUTE_STABILIZATION"
+    )
+    ack = lambda: client.post("/api/breathenet/rfid-scan", json={"uid": "02"})
+    assert ack().status_code == 200
+    assert ack().status_code == 409
+    send(client, N1, 4, t + 7)
+    assert ack().json()["action"] == "ALARM_RESET"
+    assert client.get("/api/patients").json() == []
+
+
+def test_batch_sorted_gaps_and_stale(client):
+    t = int(time.time()) - 120
+    packets = [
+        packet(N2, 3, t + 60),
+        packet(N2, 2, t + 5),
+        packet(N2, 1, t),
+        packet(N2, 1, t),
+    ]
+    r = client.post("/api/ingest/batch", json={"packets": packets}).json()
+    assert (r["accepted"], r["rejected"]) == (3, 1)
+    assert client.get("/api/breathenet/status").json()["hazard_state"] == "STALE"
+    c = client.get("/api/carbon/summary").json()
+    assert c["kwh_used"] == pytest.approx(230 * 0.2 * 0.92 * 5 / 3600000)
+    assert c["co2_avoided_kg"] == pytest.approx(
+        (120 - 230 * 0.2 * 0.92) * 5 / 3600000 * 0.716
+    )
+
+
+def test_control_hysteresis_and_instant_panic(client):
+    t = int(time.time()) - 15
+    send(client, N1, 1, t, mq135=600)
+    assert send(client, N2, 1, t)["cmd"]["fan_relay"] == 1
+    for i in range(2, 5):
+        send(client, N1, i, t + 5 * (i - 1))
+        assert send(client, N2, i, t + 5 * (i - 1))["cmd"]["fan_relay"] == int(i < 4)
+    assert client.post("/api/breathenet/calibrate").status_code == 200
+    assert (
+        client.post("/api/breathenet/control", json={"servo_angle": 35}).json()[
+            "servo_angle"
+        ]
+        == 35
+    )
+    assert send(client, N2, 5, t + 16, sos=True)["alarm"]
+
+
+def test_drill_isolation_dispatch_fallback_and_restore(client):
+    client.post("/api/demo/tick")
+    r = client.post(
+        "/api/breathenet/simulate-hazard", json={"scenario": "SMOKE"}
+    ).json()
+    assert (
+        r["cmd"]["fan_relay"] == 1
+        and r["cmd"]["servo_angle"] == 90
+        and r["incident"]["source"] == "simulated"
+    )
+    assert not client.get("/api/patients").json()
+    assert client.get("/api/carbon/wallet").json()["total_credits"] == 0
+    assert client.get("/api/breathenet/status").json()["hazard_state"] == "WAITING"
+    o = client.get("/api/overview?demo=1").json()
+    unit = o["dispatch"]["active_offers"][0]["ambulance_id"]
+    assert client.post(
+        "/api/response/assign?demo=1", json={"ambulance_id": unit}
+    ).json()["success"]
+    assert (
+        client.post(
+            "/api/response/assign?demo=1", json={"ambulance_id": unit}
+        ).status_code
+        == 409
+    )
+    incidents.drill_dispatch.reset_demo()
+    with TestClient(app) as other:
+        assert (
+            other.get("/api/overview?demo=1").json()["dispatch"]["active_emergency"][
+                "assigned_ambulance_id"
+            ]
+            == unit
+        )
+    for offline in (False, True):
+        client.post("/api/resilience/toggle?demo=1", json={"offline": offline})
+        result = client.post(
+            "/api/copilot/ask?demo=1", json={"question": "SOS status?"}
+        ).json()
+        assert (
+            result["evaluation_source"] == "deterministic_local"
+            and "SMOKE_GAS_EXPOSURE" in result["answer"]
+        )
+
+
+def test_wallet_receipts_and_projection(client):
+    client.post("/api/demo/tick")
+    w = client.get("/api/carbon/wallet?demo=1").json()
+    assert w["available"] == pytest.approx(w["total_credits"] * 0.7)
+
+    def sale(value, action):
+        return client.post(
+            "/api/carbon/sale?demo=1",
+            json=dict(credits=value, action=action, buyer="School"),
+        )
+
+    assert sale(-1, "SELL").status_code == 422
+    assert sale(w["available"] * 2, "RETIRE").status_code == 409
+    assert sale(w["available"] / 2, "SELL").json()["status"] == "SOLD"
+    assert sale(w["available"] / 2, "RETIRE").json()["status"] == "RETIRED"
+    assert client.get("/api/ledger/verify?demo=1").json()["valid"]
+    with session(True) as (db, _):
+        db.execute(
+            "UPDATE carbon_credits_ledger SET credits_amount=20 WHERE tx_type='SELL'"
+        )
+    assert not client.get("/api/ledger/verify?demo=1").json()["valid"]
+
+
+def test_baseline_run_and_missing_measurements(client):
+    t = int(time.time()) - 12
+    assert client.post("/api/runs/start", json={"mode": "baseline"}).status_code == 200
+    send(client, N2, 1, t)
+    send(client, N2, 2, t + 5)
+    assert client.post("/api/runs/stop").json()["mean_w"] == pytest.approx(42.32)
+    assert client.get("/api/carbon/wallet").json()["available"] == 0
+    send(client, N2, 3, t + 10, current_a=0.1)
+    assert client.get("/api/carbon/summary").json()["kwh_saved"] == pytest.approx(
+        21.16 * 5 / 3600000
+    )
+    send(client, N2, 4, t + 11, current_a=None)
+    assert client.get("/api/carbon/summary").json()["power_w"] is None
+
+
+def test_offline_demo_replays_real_batch_path(client):
+    assert client.post("/api/demo/reconnect").json() == {"accepted": 8, "rejected": 1}
+    o = client.get("/api/overview?demo=1").json()
+    assert o["ledger"]["valid"]
+    assert any(
+        e["kind"] == "batch_sync" and json.loads(e["detail"])["accepted"] == 8
+        for e in o["events"]
+    )
+    assert client.get("/api/ledger/verify").json()["count"] == 0
+
+
+def test_capsule_audit_and_tail_loss(client):
+    from backend.merge_engine.capsule_security import sign_capsule
+    from backend.merge_engine.models import CaseCapsule
+
+    cap = sign_capsule(CaseCapsule(patient_id="test-case").model_dump())
+    assert (
+        client.post("/api/capsule", json=cap).json()["verification_status"]
+        == "VERIFIED"
+    )
+    cap["patient_name"] = "Changed"
+    assert (
+        client.post("/api/capsule", json=cap).json()["verification_status"]
+        == "TAMPERED"
+    )
+    check = client.get("/api/ledger/verify").json()
+    assert (check["verified"], check["rejected"]) == (1, 1)
+    with session() as (db, _):
+        db.execute("DELETE FROM readings WHERE id=2")
+    assert client.get("/api/ledger/verify").json()["tampered_record_id"] == 2
