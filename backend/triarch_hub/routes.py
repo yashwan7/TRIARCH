@@ -1,10 +1,11 @@
 import hmac
 import os
+import re
 import time
 from copy import deepcopy
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from backend.merge_engine.blood_bank_engine import get_blood_bank_state
@@ -12,7 +13,7 @@ from backend.merge_engine.engine import merge_engine
 from backend.merge_engine.models import CaseCapsule
 from backend.merge_engine.prompt_engine import calculate_clinical_metrics
 
-from . import carbon, copilot, incidents
+from . import carbon, copilot, incident_archive, incidents
 from .breathenet_engine import CRITICAL, N1, N2, evaluate, public_room
 from .database import append, rows, session, verify
 from .security import canonical_json, compute_hmac
@@ -232,6 +233,8 @@ def accept(db, s, packet):
 
 
 async def restore():
+    with session(True) as (db, state):
+        incident_archive.restore_active(db, state["incident"])
     for demo in (False, True):
         with session(demo, False) as (_, s):
             incidents.publish(s)
@@ -577,16 +580,22 @@ async def ask(body: Ask, demo: bool = False):
 async def assign(body: Assign, demo: bool = False):
     d = incidents.coordinator(demo)
     with session(demo, False) as (_, s):
-        if not s["incident"] or body.ambulance_id not in d.active_offers:
+        incident = s["incident"]
+        if not incident or body.ambulance_id not in d.active_offers:
             raise HTTPException(409, "Select an offered unit for an open incident.")
-    result = await d.respond_to_offer_atomic(
-        s["incident"]["capsule"]["patient_id"], body.ambulance_id, "ACCEPT"
-    )
+        incident_id = incident["capsule"]["patient_id"]
+    result = await d.respond_to_offer_atomic(incident_id, body.ambulance_id, "ACCEPT")
     if not result["success"]:
         raise HTTPException(409, result["message"])
     with session(demo) as (db, s):
+        active = s["incident"]
+        if not active or active["capsule"]["patient_id"] != incident_id:
+            raise HTTPException(409, "The incident changed during assignment.")
         s["assigned"] = body.ambulance_id
         append(db, "demo_unit_assigned", body.model_dump())
+        if demo:
+            assigned_at = result["state"]["active_emergency"]["assigned_at"]
+            incident_archive.record_transition(db, active, "unit_assigned", assigned_at)
     return result
 
 
@@ -599,6 +608,31 @@ async def delay(body: Delay, demo: bool = False):
         incidents.sign(db, s)
     await notify(demo, s["hazard_state"])
     return s["incident"]
+
+
+@router.get("/response/incidents")
+def response_incidents(demo: bool = False) -> list[incident_archive.IncidentSummary]:
+    if not demo:
+        raise HTTPException(404, "The incident archive is available in demo mode.")
+    with session(demo=True, write=False) as (db, _):
+        return incident_archive.list_incidents(db)
+
+
+@router.get("/response/incidents/{incident_id}/report")
+def incident_report(
+    incident_id: str, response: Response, demo: bool = False
+) -> incident_archive.IncidentReport:
+    if not demo or not re.fullmatch(r"SOS-[0-9a-f]{10}", incident_id):
+        raise HTTPException(404, "Incident report not found.")
+    with session(demo=True, write=False) as (db, state):
+        report = incident_archive.get_report(db, state, incident_id)
+    if report is None:
+        raise HTTPException(404, "Incident report not found.")
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="triarch-incident-{incident_id}.json"'
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return report
 
 
 @router.get("/overview")

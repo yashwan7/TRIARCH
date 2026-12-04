@@ -11,6 +11,7 @@ from backend.merge_engine.dispatch_engine import (
 from backend.merge_engine.engine import merge_engine
 from backend.merge_engine.models import CaseCapsule, Vitals
 
+from . import incident_archive
 from .breathenet_engine import ANCHOR, CRITICAL
 from .database import append
 
@@ -51,13 +52,15 @@ def sign(db, s):
     cap = incident["capsule"]
     cap["sequence_id"] += 1
     incident["capsule"] = sign_capsule(cap)
-    append(
+    record_hash = append(
         db,
         "sos",
         incident["capsule"],
         sig=incident["capsule"]["hmac_signature"],
         ok=True,
     )
+    if s["source"] == "simulated":
+        incident_archive.record_capsule(db, incident, record_hash)
 
 
 def attach(db, s, badge):
@@ -138,6 +141,8 @@ def scan(db, s, uid, reset=False):
                     "Acknowledge first and clear the critical reading before reset.",
                 )
             action = "ALARM_RESET"
+            if s["source"] == "simulated":
+                incident_archive.record_transition(db, inc, "resolved", now)
             s["closed_id"] = inc["capsule"]["patient_id"]
             s.pop("assigned", None)
             s["incident"] = None
@@ -145,6 +150,8 @@ def scan(db, s, uid, reset=False):
         else:
             action = "ALARM_ACK"
             inc.update(ack_at=now, response_time_s=delay)
+            if s["source"] == "simulated":
+                incident_archive.record_transition(db, inc, "acknowledged", now)
     s["badge"] = dict(badge, action=action)
     db.execute(
         "INSERT INTO rfid_logs VALUES(NULL,?,?,?,?,?,?)",

@@ -117,8 +117,17 @@ This is an unauthenticated local demonstration. Use fictional data. The API and 
 | Room | POST ingest, ingest/batch, breathenet/control, breathenet/calibrate, breathenet/sos, breathenet/rfid-scan |
 | Drills | POST demo/tick, demo/reconnect, breathenet/simulate-hazard, resilience/toggle |
 | Response | POST response/assign, response/delay. Existing patients, capsule, triage, hospital-capacity, bloodbank and dispatch endpoints remain |
+| Demo incident reports | GET response/incidents?demo=1 and response/incidents/{id}/report?demo=1 |
 | Energy | GET carbon/summary, carbon/wallet, runs/compare. POST carbon/sale, runs/start, runs/stop |
 | Audit | GET ledger/records, ledger/verify. POST ledger/tamper_demo |
 | Copilot | POST copilot/ask with question and optional ALL, AIR, EMERGENCY or CARBON |
 
 WebSocket messages use type and payload. Existing INIT_STATE and legacy events coexist with TELEMETRY_TICK, BREATHENET_ALERT, SOS_TRIGGERED, CARBON_UPDATE and LEDGER_UPDATE. The browser refetches its selected database on updates. The optional local Ollama model selects relevant sections from an allowlist. All displayed facts and numbers are rendered deterministically from gateway state. Model failure, invalid output or WAN drill mode selects the local fallback. No model controls alarms, dispatch or accounting.
+
+### Demo incident report version 1
+
+The list returns an array of incident summaries ordered by `opened_at`, newest first. The report returns `schema_version`, `incident`, `timeline` and `integrity`. A summary contains `id`, `status` (`open`, `acknowledged` or `resolved`), `opened_at`, `closed_at` and `category`. An open or acknowledged incident has a null `closed_at`. The category reflects the opening flag and stays fixed. The gateway records an opening, simulated unit assignment, acknowledgement and resolution once per SOS. The timeline contains `timestamp`, `kind` and a fixed `label` for each recorded event, in chronological order. Timestamps use UTC in `YYYY-MM-DDTHH:MM:SSZ` format.
+
+The report keeps the incident ID across resets and restarts. On upgrade the gateway restores a previously open drill from the stored state and matching signed ledger record. Its timeline includes the available opening and acknowledgement timestamps. Reports for older drills already closed before the archive was installed are unavailable. New reports exclude badge identifiers, clinical fields and other personal information.
+
+At export time the gateway checks the stored SOS capsule and the local ledger. The report records `capsule_signature_valid`, `ledger_status` (`verified`, `mismatch` or `unavailable`) and `ledger_head_hash`. These describe the gateway checks at export time. The filename is `triarch-incident-{id}.json`. Unknown IDs and requests outside demo mode return 404.

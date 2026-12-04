@@ -23,8 +23,19 @@ CREATE INDEX IF NOT EXISTS by_run ON emissions(run_id);
 CREATE TABLE IF NOT EXISTS factors(id TEXT PRIMARY KEY,value REAL);
 INSERT OR IGNORE INTO factors VALUES('elec_in_grid_2024',0.716);
 CREATE TABLE IF NOT EXISTS recs(id INTEGER PRIMARY KEY,ts REAL,source TEXT,answer TEXT);
+CREATE TABLE IF NOT EXISTS response_incidents(
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    opened_at REAL NOT NULL,
+    assigned_at REAL,
+    acknowledged_at REAL,
+    closed_at REAL,
+    capsule_record_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS response_incidents_opened ON response_incidents(opened_at DESC,id);
 CREATE VIEW IF NOT EXISTS events AS SELECT id,ts,kind,node,record_hash FROM readings WHERE kind!='sample';
 """
+SCHEMA_VERSION = 2
 _initialized = set()
 
 
@@ -42,10 +53,10 @@ def session(demo=False, write=True):
         db.execute("PRAGMA foreign_keys=ON")
         if (
             path not in _initialized
-            or not db.execute("PRAGMA user_version").fetchone()[0]
+            or db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION
         ):
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA + "PRAGMA user_version=1;")
+            db.executescript(SCHEMA + f"PRAGMA user_version={SCHEMA_VERSION};")
             db.execute(
                 "INSERT OR IGNORE INTO chain_tip SELECT 1,id,record_hash FROM readings ORDER BY id DESC LIMIT 1"
             )

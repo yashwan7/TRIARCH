@@ -3,14 +3,16 @@
 import hashlib
 import hmac
 import json
+import re
 import time
+from sqlite3 import OperationalError
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.merge_engine.capsule_security import verify_capsule
 from backend.merge_engine.service import app, dispatch_coordinator, merge_engine
-from backend.triarch_hub import incidents
+from backend.triarch_hub import incident_archive, incidents
 from backend.triarch_hub.breathenet_engine import N1, N2, score_room
 from backend.triarch_hub.database import session
 from backend.triarch_hub.security import compute_hmac
@@ -290,3 +292,182 @@ def test_capsule_audit_and_tail_loss(client):
     with session() as (db, _):
         db.execute("DELETE FROM readings WHERE id=2")
     assert client.get("/api/ledger/verify").json()["tampered_record_id"] == 2
+
+
+def test_incident_report_survives_resolution_and_restart(client):
+    assert client.get("/api/response/incidents?demo=1").json() == []
+    room = client.post(
+        "/api/breathenet/simulate-hazard", json={"scenario": "SMOKE"}
+    ).json()
+    incident_id = room["incident"]["capsule"]["patient_id"]
+    report_url = f"/api/response/incidents/{incident_id}/report?demo=1"
+    opened = client.get(report_url).json()
+    assert opened["incident"]["status"] == "open"
+    assert opened["incident"]["category"] == "smoke"
+    assert opened["incident"]["closed_at"] is None
+    assert [event["kind"] for event in opened["timeline"]] == ["opened"]
+
+    # Raising SOS again adds a flag to the same capsule. The opening stays smoke.
+    duplicate = client.post("/api/breathenet/sos?demo=1").json()
+    assert duplicate["capsule"]["patient_id"] == incident_id
+    resident = client.post("/api/breathenet/rfid-scan?demo=1", json={"uid": "A001"})
+    assert resident.status_code == 200
+    unit = client.get("/api/overview?demo=1").json()["dispatch"]["active_offers"][0]
+    assignment = {"ambulance_id": unit["ambulance_id"]}
+    assert (
+        client.post("/api/response/assign?demo=1", json=assignment).status_code == 200
+    )
+    assert (
+        client.post("/api/response/assign?demo=1", json=assignment).status_code == 409
+    )
+
+    warden = {"uid": "B002"}
+    scan_url = "/api/breathenet/rfid-scan?demo=1"
+    assert client.post(scan_url, json=warden).status_code == 200
+    assert client.get(report_url).json()["incident"]["status"] == "acknowledged"
+    assert client.post(scan_url, json=warden).status_code == 409
+    assert (
+        client.post(
+            "/api/breathenet/simulate-hazard", json={"scenario": "NORMAL"}
+        ).status_code
+        == 200
+    )
+    assert client.post(scan_url, json={**warden, "reset": True}).status_code == 200
+    assert client.post(scan_url, json={**warden, "reset": True}).status_code == 409
+    assert client.get("/api/overview?demo=1").json()["room"]["incident"] is None
+
+    with TestClient(app) as restarted:
+        exported = restarted.get(report_url)
+        assert exported.status_code == 200
+        assert exported.headers["content-disposition"] == (
+            f'attachment; filename="triarch-incident-{incident_id}.json"'
+        )
+        report = exported.json()
+        assert set(report) == {"schema_version", "incident", "timeline", "integrity"}
+        assert report["schema_version"] == 1
+        assert report["incident"] == {
+            "id": incident_id,
+            "status": "resolved",
+            "opened_at": opened["incident"]["opened_at"],
+            "closed_at": report["timeline"][-1]["timestamp"],
+            "category": "smoke",
+        }
+        assert re.fullmatch(r"SOS-[0-9a-f]{10}", incident_id)
+        assert [(event["kind"], event["label"]) for event in report["timeline"]] == [
+            ("opened", "Smoke SOS opened"),
+            ("unit_assigned", "Demo ambulance assigned"),
+            ("acknowledged", "Warden acknowledged"),
+            ("resolved", "Alarm cleared"),
+        ]
+        for event in report["timeline"]:
+            assert set(event) == {"timestamp", "kind", "label"}
+            assert re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", event["timestamp"]
+            )
+        times = [event["timestamp"] for event in report["timeline"]]
+        assert times == sorted(times)
+        assert report["integrity"] == {
+            "capsule_signature_valid": True,
+            "ledger_status": "verified",
+            "ledger_head_hash": restarted.get("/api/ledger/verify?demo=1").json()[
+                "head"
+            ],
+        }
+        summaries = restarted.get("/api/response/incidents?demo=1").json()
+        assert summaries == [report["incident"]]
+        new_id = restarted.post("/api/breathenet/sos?demo=1").json()["capsule"][
+            "patient_id"
+        ]
+        summaries = restarted.get("/api/response/incidents?demo=1").json()
+        assert [item["id"] for item in summaries] == [new_id, incident_id]
+        assert summaries[0]["category"] == "manual"
+        assert "A001" not in exported.text and "B002" not in exported.text
+
+
+def test_incident_report_requires_demo_and_existing_id(client):
+    live = client.post("/api/breathenet/sos").json()["capsule"]["patient_id"]
+    demo = client.post("/api/breathenet/sos?demo=1").json()["capsule"]["patient_id"]
+    assert client.get("/api/response/incidents").status_code == 404
+    for incident_id, query in [
+        (demo, ""),
+        (live, "?demo=1"),
+        ("SOS-0123456789", "?demo=1"),
+        ("unknown", "?demo=1"),
+    ]:
+        assert (
+            client.get(
+                f"/api/response/incidents/{incident_id}/report{query}"
+            ).status_code
+            == 404
+        )
+
+
+def test_incident_report_integrity_matches_current_checks(client, monkeypatch):
+    incident_id = client.post("/api/breathenet/sos?demo=1").json()["capsule"][
+        "patient_id"
+    ]
+    report_url = f"/api/response/incidents/{incident_id}/report?demo=1"
+    original = client.get(report_url).json()["integrity"]
+    assert (
+        original["capsule_signature_valid"] and original["ledger_status"] == "verified"
+    )
+    assert client.post("/api/ledger/tamper_demo?demo=1").status_code == 200
+    flagged = client.get(report_url).json()["integrity"]
+    assert flagged == {**original, "ledger_status": "mismatch"}
+    client.post("/api/ledger/tamper_demo?demo=1")
+    assert client.get(report_url).json()["integrity"] == original
+
+    with session(True) as (db, _):
+        record = db.execute(
+            "SELECT payload_json FROM readings WHERE kind='sos'"
+        ).fetchone()
+        payload = json.loads(record["payload_json"])
+        payload["patient_name"] = "Altered capsule"
+        db.execute(
+            "UPDATE readings SET payload_json=? WHERE kind='sos'",
+            (json.dumps(payload),),
+        )
+    assert client.get(report_url).json()["integrity"] == {
+        **original,
+        "capsule_signature_valid": False,
+        "ledger_status": "mismatch",
+    }
+
+    def verify_unavailable(db, state):
+        raise OperationalError("ledger check failed")
+
+    monkeypatch.setattr(incident_archive, "verify", verify_unavailable)
+    assert client.get(report_url).json()["integrity"] == {
+        "capsule_signature_valid": False,
+        "ledger_status": "unavailable",
+        "ledger_head_hash": None,
+    }
+
+
+def test_incident_archive_upgrades_an_open_demo_with_partial_history(client):
+    cap = client.post("/api/breathenet/sos?demo=1").json()["capsule"]
+    assert (
+        client.post(
+            "/api/breathenet/rfid-scan?demo=1", json={"uid": "B002"}
+        ).status_code
+        == 200
+    )
+    with session(True) as (db, _):
+        db.execute("DROP TABLE response_incidents")
+        db.execute("PRAGMA user_version=1")
+
+    report_url = f"/api/response/incidents/{cap['patient_id']}/report?demo=1"
+    with TestClient(app) as restarted:
+        report = restarted.get(report_url).json()
+        assert report["incident"]["status"] == "acknowledged"
+        assert report["incident"]["closed_at"] is None
+        assert report["integrity"]["capsule_signature_valid"]
+        assert [event["kind"] for event in report["timeline"]] == [
+            "opened",
+            "acknowledged",
+        ]
+        reset = restarted.post(
+            "/api/breathenet/rfid-scan?demo=1", json={"uid": "B002", "reset": True}
+        )
+        assert reset.status_code == 200
+        assert restarted.get(report_url).json()["incident"]["status"] == "resolved"
