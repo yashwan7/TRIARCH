@@ -3,14 +3,16 @@
 import hashlib
 import hmac
 import json
+import re
 import time
+from sqlite3 import OperationalError
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.merge_engine.capsule_security import verify_capsule
 from backend.merge_engine.service import app, dispatch_coordinator, merge_engine
-from backend.triarch_hub import incidents
+from backend.triarch_hub import incident_archive, incidents
 from backend.triarch_hub.breathenet_engine import N1, N2, score_room
 from backend.triarch_hub.database import session
 from backend.triarch_hub.security import compute_hmac
@@ -38,9 +40,9 @@ def client(tmp_path, monkeypatch):
 
 def packet(node, seq, ts, **changes):
     p = (
-        dict(mq135=200, mq135_base=200, temp_c=26, rh_pct=50, ldr_pct=65)
+        dict(mq135=200, mq135_base=200, temp_c=26, rh_pct=50, ldr_pct=65, flame=False)
         if node == N1
-        else dict(mq3=180, mq3_base=180, current_a=0.2, sound_rms=0)
+        else dict(mq3=180, mq3_base=180, current_a=0.2, voltage_v=12, dc=True, meter_ok=True, sound_rms=0, sound_rms_base=0)
     )
     p.update(changes)
     key = "test-one" if node == N1 else "test-two"
@@ -140,7 +142,8 @@ def test_signed_sos_websocket_badge_and_restart(client):
     assert ack().status_code == 200
     assert ack().status_code == 409
     send(client, N1, 4, t + 7)
-    assert ack().json()["action"] == "ALARM_RESET"
+    assert ack().status_code == 409
+    assert client.post("/api/breathenet/rfid-scan", json={"uid":"02","reset":True}).json()["action"] == "ALARM_RESET"
     assert client.get("/api/patients").json() == []
 
 
@@ -156,10 +159,8 @@ def test_batch_sorted_gaps_and_stale(client):
     assert (r["accepted"], r["rejected"]) == (3, 1)
     assert client.get("/api/breathenet/status").json()["hazard_state"] == "STALE"
     c = client.get("/api/carbon/summary").json()
-    assert c["kwh_used"] == pytest.approx(230 * 0.2 * 0.92 * 5 / 3600000)
-    assert c["co2_avoided_kg"] == pytest.approx(
-        (120 - 230 * 0.2 * 0.92) * 5 / 3600000 * 0.716
-    )
+    assert c["kwh_used"] == pytest.approx(12 * 0.2 * 5 / 3600000)
+    assert c["co2_avoided_kg"] == 0  # no measured baseline
 
 
 def test_control_hysteresis_and_instant_panic(client):
@@ -170,12 +171,7 @@ def test_control_hysteresis_and_instant_panic(client):
         send(client, N1, i, t + 5 * (i - 1))
         assert send(client, N2, i, t + 5 * (i - 1))["cmd"]["fan_relay"] == int(i < 4)
     assert client.post("/api/breathenet/calibrate").status_code == 200
-    assert (
-        client.post("/api/breathenet/control", json={"servo_angle": 35}).json()[
-            "servo_angle"
-        ]
-        == 35
-    )
+    assert client.post("/api/breathenet/control", json={"servo_angle": 35}).status_code == 409
     assert send(client, N2, 5, t + 16, sos=True)["alarm"]
 
 
@@ -250,13 +246,15 @@ def test_baseline_run_and_missing_measurements(client):
     assert client.post("/api/runs/start", json={"mode": "baseline"}).status_code == 200
     send(client, N2, 1, t)
     send(client, N2, 2, t + 5)
-    assert client.post("/api/runs/stop").json()["mean_w"] == pytest.approx(42.32)
+    assert client.post("/api/runs/stop").json()["mean_w"] == pytest.approx(2.4)
     assert client.get("/api/carbon/wallet").json()["available"] == 0
     send(client, N2, 3, t + 10, current_a=0.1)
+    assert client.get("/api/carbon/summary").json()["kwh_saved"] == 0
+    send(client, N2, 4, t + 15, current_a=0.1)
     assert client.get("/api/carbon/summary").json()["kwh_saved"] == pytest.approx(
-        21.16 * 5 / 3600000
+        1.2 * 5 / 3600000
     )
-    send(client, N2, 4, t + 11, current_a=None)
+    send(client, N2, 5, t + 16, current_a=None)
     assert client.get("/api/carbon/summary").json()["power_w"] is None
 
 
@@ -290,3 +288,246 @@ def test_capsule_audit_and_tail_loss(client):
     with session() as (db, _):
         db.execute("DELETE FROM readings WHERE id=2")
     assert client.get("/api/ledger/verify").json()["tampered_record_id"] == 2
+
+
+def test_incident_report_survives_resolution_and_restart(client):
+    assert client.get("/api/response/incidents?demo=1").json() == []
+    room = client.post(
+        "/api/breathenet/simulate-hazard", json={"scenario": "SMOKE"}
+    ).json()
+    incident_id = room["incident"]["capsule"]["patient_id"]
+    report_url = f"/api/response/incidents/{incident_id}/report?demo=1"
+    opened = client.get(report_url).json()
+    assert opened["incident"]["status"] == "open"
+    assert opened["incident"]["category"] == "smoke"
+    assert opened["incident"]["closed_at"] is None
+    assert [event["kind"] for event in opened["timeline"]] == ["opened"]
+
+    # Raising SOS again adds a flag to the same capsule. The opening stays smoke.
+    duplicate = client.post("/api/breathenet/sos?demo=1").json()
+    assert duplicate["capsule"]["patient_id"] == incident_id
+    resident = client.post("/api/breathenet/rfid-scan?demo=1", json={"uid": "A001"})
+    assert resident.status_code == 200
+    unit = client.get("/api/overview?demo=1").json()["dispatch"]["active_offers"][0]
+    assignment = {"ambulance_id": unit["ambulance_id"]}
+    assert (
+        client.post("/api/response/assign?demo=1", json=assignment).status_code == 200
+    )
+    assert (
+        client.post("/api/response/assign?demo=1", json=assignment).status_code == 409
+    )
+
+    warden = {"uid": "B002"}
+    scan_url = "/api/breathenet/rfid-scan?demo=1"
+    assert client.post(scan_url, json=warden).status_code == 200
+    assert client.get(report_url).json()["incident"]["status"] == "acknowledged"
+    assert client.post(scan_url, json=warden).status_code == 409
+    assert (
+        client.post(
+            "/api/breathenet/simulate-hazard", json={"scenario": "NORMAL"}
+        ).status_code
+        == 200
+    )
+    assert client.post(scan_url, json={**warden, "reset": True}).status_code == 200
+    assert client.post(scan_url, json={**warden, "reset": True}).status_code == 409
+    assert client.get("/api/overview?demo=1").json()["room"]["incident"] is None
+
+    with TestClient(app) as restarted:
+        exported = restarted.get(report_url)
+        assert exported.status_code == 200
+        assert exported.headers["content-disposition"] == (
+            f'attachment; filename="triarch-incident-{incident_id}.json"'
+        )
+        report = exported.json()
+        assert set(report) == {"schema_version", "incident", "timeline", "integrity"}
+        assert report["schema_version"] == 1
+        assert report["incident"] == {
+            "id": incident_id,
+            "status": "resolved",
+            "opened_at": opened["incident"]["opened_at"],
+            "closed_at": report["timeline"][-1]["timestamp"],
+            "category": "smoke",
+        }
+        assert re.fullmatch(r"SOS-[0-9a-f]{10}", incident_id)
+        assert [(event["kind"], event["label"]) for event in report["timeline"]] == [
+            ("opened", "Smoke SOS opened"),
+            ("unit_assigned", "Demo ambulance assigned"),
+            ("acknowledged", "Staff acknowledged"),
+            ("resolved", "Alarm cleared"),
+        ]
+        for event in report["timeline"]:
+            assert set(event) == {"timestamp", "kind", "label"}
+            assert re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", event["timestamp"]
+            )
+        times = [event["timestamp"] for event in report["timeline"]]
+        assert times == sorted(times)
+        assert report["integrity"] == {
+            "capsule_signature_valid": True,
+            "ledger_status": "verified",
+            "ledger_head_hash": restarted.get("/api/ledger/verify?demo=1").json()[
+                "head"
+            ],
+        }
+        summaries = restarted.get("/api/response/incidents?demo=1").json()
+        assert summaries == [report["incident"]]
+        new_id = restarted.post("/api/breathenet/sos?demo=1").json()["capsule"][
+            "patient_id"
+        ]
+        summaries = restarted.get("/api/response/incidents?demo=1").json()
+        assert [item["id"] for item in summaries] == [new_id, incident_id]
+        assert summaries[0]["category"] == "manual"
+        assert "A001" not in exported.text and "B002" not in exported.text
+
+
+def test_incident_report_isolates_modes_and_requires_existing_id(client):
+    live = client.post("/api/breathenet/sos").json()["capsule"]["patient_id"]
+    demo = client.post("/api/breathenet/sos?demo=1").json()["capsule"]["patient_id"]
+    assert [i["id"] for i in client.get("/api/response/incidents").json()] == [live]
+    for incident_id, query in [
+        (demo, ""),
+        (live, "?demo=1"),
+        ("SOS-0123456789", "?demo=1"),
+        ("unknown", "?demo=1"),
+    ]:
+        assert (
+            client.get(
+                f"/api/response/incidents/{incident_id}/report{query}"
+            ).status_code
+            == 404
+        )
+
+
+def test_incident_report_integrity_matches_current_checks(client, monkeypatch):
+    incident_id = client.post("/api/breathenet/sos?demo=1").json()["capsule"][
+        "patient_id"
+    ]
+    report_url = f"/api/response/incidents/{incident_id}/report?demo=1"
+    original = client.get(report_url).json()["integrity"]
+    assert (
+        original["capsule_signature_valid"] and original["ledger_status"] == "verified"
+    )
+    assert client.post("/api/ledger/tamper_demo?demo=1").status_code == 200
+    flagged = client.get(report_url).json()["integrity"]
+    assert flagged == {**original, "ledger_status": "mismatch"}
+    client.post("/api/ledger/tamper_demo?demo=1")
+    assert client.get(report_url).json()["integrity"] == original
+
+    with session(True) as (db, _):
+        record = db.execute(
+            "SELECT payload_json FROM readings WHERE kind='sos'"
+        ).fetchone()
+        payload = json.loads(record["payload_json"])
+        payload["patient_name"] = "Altered capsule"
+        db.execute(
+            "UPDATE readings SET payload_json=? WHERE kind='sos'",
+            (json.dumps(payload),),
+        )
+    assert client.get(report_url).json()["integrity"] == {
+        **original,
+        "capsule_signature_valid": False,
+        "ledger_status": "mismatch",
+    }
+
+    def verify_unavailable(db, state):
+        raise OperationalError("ledger check failed")
+
+    monkeypatch.setattr(incident_archive, "verify", verify_unavailable)
+    assert client.get(report_url).json()["integrity"] == {
+        "capsule_signature_valid": False,
+        "ledger_status": "unavailable",
+        "ledger_head_hash": None,
+    }
+
+
+def test_incident_archive_upgrades_an_open_demo_with_partial_history(client):
+    cap = client.post("/api/breathenet/sos?demo=1").json()["capsule"]
+    assert (
+        client.post(
+            "/api/breathenet/rfid-scan?demo=1", json={"uid": "B002"}
+        ).status_code
+        == 200
+    )
+    with session(True) as (db, _):
+        db.execute("DROP TABLE response_incidents")
+        db.execute("PRAGMA user_version=1")
+
+    report_url = f"/api/response/incidents/{cap['patient_id']}/report?demo=1"
+    with TestClient(app) as restarted:
+        report = restarted.get(report_url).json()
+        assert report["incident"]["status"] == "acknowledged"
+        assert report["incident"]["closed_at"] is None
+        assert report["integrity"]["capsule_signature_valid"]
+        assert [event["kind"] for event in report["timeline"]] == [
+            "opened",
+            "acknowledged",
+        ]
+        reset = restarted.post(
+            "/api/breathenet/rfid-scan?demo=1", json={"uid": "B002", "reset": True}
+        )
+        assert reset.status_code == 200
+        assert restarted.get(report_url).json()["incident"]["status"] == "resolved"
+
+
+def test_station_missing_is_not_zero_and_no_resource_fixtures(client):
+    view = client.get("/api/station").json()
+    assert view["source"] == "hardware" and view["score"] is None
+    assert view["energy"]["wh"] is None and view["energy"]["power_w"] is None
+    assert not {"dispatch","capacity","blood","wallet","queue"} & view.keys()
+    now = time.time()
+    send(client, N1, 1, now)
+    send(client, N2, 1, now, mq3=None, motion=False, obstacle=True,
+         distance_cm=26, soil_pct=0, water_detected=False, mq7_raw=187, meter_ok=False)
+    view = client.get("/api/station").json()
+    b = view["nodes"][N2]["values"]
+    assert view["score"] == 100 and view["controls"]["hold"]
+    assert b["soil_pct"] == 0 and b["motion"] is False and b["mq7_raw"] == 187
+    assert "gps" not in b and view["energy"]["power_w"] is None
+    assert "mq3" not in client.post("/api/breathenet/calibrate").json()
+    with session() as (_, state):
+        state["nodes"][N2]["ts"] -= 60
+    view = client.get("/api/station").json()
+    assert view["score"] is None and view["nodes"][N2]["status"] == "stale"
+    assert view["nodes"][N2]["values"] == {}
+
+
+def test_station_manual_incident_has_separate_steps_and_private_archive(client):
+    client.post("/api/breathenet/sos")
+    id = client.get("/api/station").json()["active_id"]
+    path = "/api/response/incidents/" + id
+    assert client.post(path+"/resolve", json={"checked":True}).status_code == 409
+    assert client.post(path+"/acknowledge?demo=1").status_code == 409
+    assert client.post(path+"/acknowledge").status_code == 200
+    assert client.post(path+"/acknowledge").status_code == 409
+    assert client.post(path+"/resolve",json={"checked":False}).status_code == 422
+    assert client.post(path+"/resolve",json={"checked":True}).status_code == 200
+    assert client.post(path+"/resolve",json={"checked":True}).status_code == 409
+    with TestClient(app) as restarted:
+        report=restarted.get(path+"/report").json()
+        assert [i["kind"] for i in report["timeline"]] == ["opened","acknowledged","resolved"]
+        assert report["integrity"]["capsule_signature_valid"]
+        assert "patient" not in json.dumps(report) and "uid" not in json.dumps(report)
+        assert restarted.get("/api/station").json()["active_id"] is None
+
+
+def test_station_compares_only_measured_dc_intervals_including_increases(client):
+    t=time.time()+1
+    for i,mode in enumerate(["baseline","optimized"]):
+        assert client.post("/api/runs/start",json={"mode":mode}).is_success
+        for j in range(2):
+            send(client,N2,2*i+j+1,t+10*i+5*j,current_a=.04*(i+1))
+        assert client.post("/api/runs/stop").is_success
+    e=client.get("/api/station").json()["energy"]
+    assert e["seconds"]==10 and e["wh"]==pytest.approx((.48+.96)*5/3600)
+    assert e["comparison_wh"]==pytest.approx(-.48*5/3600)
+    send(client,N2,5,t+20,voltage_v=None)
+    assert client.get("/api/station").json()["energy"]["power_w"] is None
+
+
+def test_station_incomplete_input_does_not_imply_normal_or_excess(client):
+    now=time.time()
+    send(client,N1,1,now,mq135=900,mq135_base=None,flame=None)
+    send(client,N2,1,now,mq3=None,sound_rms_base=None,meter_ok=False)
+    v=client.get("/api/station").json()
+    assert v["score"] is None and v["hazard"]=="PARTIAL"
+    assert v["energy"]["power_w"] is None

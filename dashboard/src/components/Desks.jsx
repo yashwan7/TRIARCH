@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   X,
   Sparkles,
@@ -7,17 +7,429 @@ import {
   Zap,
   Wallet,
   ShieldCheck,
+  Download,
 } from "lucide-react";
 import { resources } from "./CityMap";
 import { fmt, words, Panel, Metric, Row, Pill, when } from "./ui";
 
+const SAMPLE_INCIDENT_FIXTURE = {
+  schema_version: 1,
+  incident: {
+    id: "SOS-example",
+    status: "resolved",
+    opened_at: "2026-12-03T09:00:00Z",
+    closed_at: "2026-12-03T09:02:00Z",
+    category: "smoke",
+  },
+  timeline: [
+    {
+      timestamp: "2026-12-03T09:00:00Z",
+      kind: "opened",
+      label: "Smoke SOS opened",
+    },
+    {
+      timestamp: "2026-12-03T09:00:30Z",
+      kind: "unit_assigned",
+      label: "Demo ambulance assigned",
+    },
+    {
+      timestamp: "2026-12-03T09:01:00Z",
+      kind: "acknowledged",
+      label: "Warden acknowledged",
+    },
+    {
+      timestamp: "2026-12-03T09:02:00Z",
+      kind: "resolved",
+      label: "Alarm cleared",
+    },
+  ],
+  integrity: {
+    capsule_signature_valid: true,
+    ledger_status: "verified",
+    ledger_head_hash: null,
+  },
+};
+
+function stamp(iso) {
+  return iso ? iso.replace("T", " ").replace("Z", " UTC") : "—";
+}
+
+function saveReportFile(id, body) {
+  const url = URL.createObjectURL(
+    new Blob([body], { type: "application/json" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "triarch-incident-" + id + ".json";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function IncidentHistory({ demo, revision }) {
+  const [rows, setRows] = useState(null),
+    [listError, setListError] = useState(""),
+    [apiMissing, setApiMissing] = useState(false),
+    [sampleMode, setSampleMode] = useState(false),
+    [selected, setSelected] = useState(""),
+    [report, setReport] = useState(null),
+    [phase, setPhase] = useState("idle"),
+    [downloading, setDownloading] = useState(false);
+  const listTicket = useRef(0),
+    reportTicket = useRef(0),
+    selectedRef = useRef("");
+  selectedRef.current = selected;
+
+  useEffect(() => {
+    if (!demo) {
+      setRows(null);
+      setListError("");
+      setApiMissing(false);
+      setSampleMode(false);
+      setSelected("");
+      setReport(null);
+      setPhase("idle");
+      return;
+    }
+    if (sampleMode) return;
+    let stop = false;
+    const load = async () => {
+      const ticket = ++listTicket.current;
+      try {
+        const response = await fetch("/api/response/incidents?demo=1", {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (stop || ticket !== listTicket.current) return;
+        if (response.status === 404) {
+          setRows(null);
+          setApiMissing(true);
+          setListError(
+            "Incident archive endpoint is unavailable on this gateway build.",
+          );
+          return;
+        }
+        if (!response.ok) throw Error("Gateway error " + response.status);
+        const data = await response.json();
+        if (stop || ticket !== listTicket.current) return;
+        const nextRows = Array.isArray(data) ? data : [];
+        setRows(nextRows);
+        setApiMissing(false);
+        setListError("");
+        if (
+          selectedRef.current &&
+          !nextRows.some((item) => item.id === selectedRef.current)
+        ) {
+          setSelected("");
+          setReport(null);
+          setPhase("idle");
+        }
+      } catch {
+        if (stop || ticket !== listTicket.current) return;
+        setApiMissing(false);
+        setListError("Could not load drill history from the local gateway.");
+      }
+    };
+    load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [demo, revision, sampleMode]);
+
+  useEffect(() => {
+    if (!demo || !selected) {
+      setReport(null);
+      setPhase("idle");
+      return;
+    }
+    if (sampleMode) {
+      if (selected === SAMPLE_INCIDENT_FIXTURE.incident.id) {
+        setReport(SAMPLE_INCIDENT_FIXTURE);
+        setPhase("ready");
+      } else {
+        setReport(null);
+        setPhase("missing");
+      }
+      return;
+    }
+    let stop = false;
+    const targetId = selected;
+    const ticket = ++reportTicket.current;
+    setPhase("loading");
+    setReport(null);
+    (async () => {
+      try {
+        const response = await fetch(
+          "/api/response/incidents/" +
+            encodeURIComponent(targetId) +
+            "/report?demo=1",
+          { signal: AbortSignal.timeout(8000) },
+        );
+        if (
+          stop ||
+          ticket !== reportTicket.current ||
+          targetId !== selectedRef.current
+        )
+          return;
+        if (response.status === 404) {
+          setPhase("missing");
+          return;
+        }
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        if (
+          stop ||
+          ticket !== reportTicket.current ||
+          targetId !== selectedRef.current
+        )
+          return;
+        setReport(data);
+        setPhase("ready");
+      } catch {
+        if (
+          stop ||
+          ticket !== reportTicket.current ||
+          targetId !== selectedRef.current
+        )
+          return;
+        setPhase("failed");
+      }
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [demo, selected, revision, sampleMode]);
+
+  async function downloadReport() {
+    if (!selected || downloading) return;
+    if (sampleMode) {
+      const payload = JSON.stringify(SAMPLE_INCIDENT_FIXTURE, null, 2);
+      saveReportFile(SAMPLE_INCIDENT_FIXTURE.incident.id, payload);
+      return;
+    }
+    const targetId = selected;
+    const ticket = ++reportTicket.current;
+    setDownloading(true);
+    try {
+      const response = await fetch(
+        "/api/response/incidents/" +
+          encodeURIComponent(targetId) +
+          "/report?demo=1",
+        { signal: AbortSignal.timeout(8000) },
+      );
+      if (targetId !== selectedRef.current || ticket !== reportTicket.current)
+        return;
+      if (response.status === 404) {
+        setReport(null);
+        setPhase("missing");
+        return;
+      }
+      if (!response.ok) throw Error();
+      const body = await response.text();
+      const parsed = JSON.parse(body);
+      if (targetId !== selectedRef.current || ticket !== reportTicket.current)
+        return;
+      setReport(parsed);
+      setPhase("ready");
+      saveReportFile(parsed.incident.id, body);
+    } catch {
+      if (targetId === selectedRef.current && ticket === reportTicket.current)
+        setPhase("failed");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  function previewSample() {
+    setSampleMode(true);
+    setListError("");
+    setApiMissing(false);
+    setRows([SAMPLE_INCIDENT_FIXTURE.incident]);
+    setSelected(SAMPLE_INCIDENT_FIXTURE.incident.id);
+    setReport(SAMPLE_INCIDENT_FIXTURE);
+    setPhase("ready");
+  }
+
+  function exitSample() {
+    setSampleMode(false);
+    setRows(null);
+    setSelected("");
+    setReport(null);
+    setPhase("idle");
+  }
+
+  const integrity = report?.integrity;
+  return (
+    <Panel
+      title="Drill history"
+      action={
+        demo ? (
+          <div className="actions">
+            {sampleMode && <Pill tone="amber">Sample fixture</Pill>}
+            <button
+              className="small"
+              disabled={!selected || downloading || phase === "loading"}
+              onClick={downloadReport}
+            >
+              <Download />
+              {downloading ? "Downloading…" : "Download JSON"}
+            </button>
+          </div>
+        ) : (
+          <Pill tone="amber">Simulation</Pill>
+        )
+      }
+    >
+      {!demo && (
+        <p>
+          Drill history and report download run in the simulation. Switch the
+          workspace to demo mode.
+        </p>
+      )}
+      {demo && rows === null && !listError && <p>Loading drill history…</p>}
+      {listError && (
+        <div role="status" className="drillStatus">
+          <p>{listError}</p>
+          {apiMissing && !sampleMode && (
+            <button className="small" onClick={previewSample}>
+              Preview contract sample
+            </button>
+          )}
+        </div>
+      )}
+      {sampleMode && (
+        <div className="drillStatus">
+          <p>Showing fictional contract fixture (schema version 1).</p>
+          <button className="small" onClick={exitSample}>
+            Retry gateway
+          </button>
+        </div>
+      )}
+      {demo && rows && !rows.length && (
+        <p>
+          No recorded drills. Raise an SOS or run a smoke drill. Drills closed
+          before this archive are not listed.
+        </p>
+      )}
+      {!!rows?.length && (
+        <div className="drillList">
+          {rows.map((item) => (
+            <button
+              key={item.id}
+              className={selected === item.id ? "selected" : ""}
+              aria-pressed={selected === item.id}
+              onClick={() => setSelected(item.id)}
+            >
+              <span>
+                <Pill
+                  tone={
+                    item.status === "resolved"
+                      ? "green"
+                      : item.status === "acknowledged"
+                        ? "amber"
+                        : "red"
+                  }
+                >
+                  {words(item.status)}
+                </Pill>
+                {words(item.category)}
+                <small className="drillId">{item.id}</small>
+              </span>
+              <small>{stamp(item.opened_at)}</small>
+            </button>
+          ))}
+        </div>
+      )}
+      {demo && !selected && rows?.length > 0 && (
+        <p>Select a drill to read its timeline and download the report.</p>
+      )}
+      {phase === "loading" && <p>Loading report…</p>}
+      {phase === "missing" && (
+        <p>
+          No report for this drill. Drills closed before the archive upgrade
+          are outside it.
+        </p>
+      )}
+      {phase === "failed" && (
+        <p role="status">
+          The gateway did not return this report. Try the download again.
+        </p>
+      )}
+      {phase === "ready" && report && (
+        <>
+          <Row label="Incident" value={report.incident.id} />
+          <Row label="Category" value={words(report.incident.category)} />
+          <Row label="Status" value={words(report.incident.status)} />
+          <Row label="Opened" value={stamp(report.incident.opened_at)} />
+          <Row label="Closed" value={stamp(report.incident.closed_at)} />
+          {integrity?.ledger_status === "mismatch" && (
+            <div role="status" className="banner">
+              Ledger mismatch. This export does not match the local ledger.
+            </div>
+          )}
+          {integrity?.ledger_status === "unavailable" && (
+            <p role="status">Ledger check unavailable at export time.</p>
+          )}
+          {integrity?.ledger_status === "verified" && (
+            <div className="drillBadges">
+              <Pill tone="green">Ledger verified</Pill>
+              {integrity.capsule_signature_valid && (
+                <Pill tone="green">SOS signature verified</Pill>
+              )}
+            </div>
+          )}
+          {integrity && !integrity.capsule_signature_valid && (
+            <div role="status" className="banner">
+              SOS capsule signature did not verify.
+            </div>
+          )}
+          <h3>Timeline</h3>
+          {report.timeline?.length ? (
+            report.timeline.map((event, index) => (
+              <Row
+                key={event.kind + event.timestamp + index}
+                label={event.label}
+                value={stamp(event.timestamp)}
+              />
+            ))
+          ) : (
+            <p>No timeline events recorded.</p>
+          )}
+          {integrity?.ledger_head_hash && (
+            <>
+              <h3>Ledger head</h3>
+              <code>{integrity.ledger_head_hash}</code>
+            </>
+          )}
+          <p>
+            {sampleMode
+              ? "The downloaded file is the fictional contract sample."
+              : "The downloaded file is the gateway report for this simulated drill."}
+          </p>
+        </>
+      )}
+    </Panel>
+  );
+}
+
 export function Response(props) {
-  const { d, act, Badge } = props,
+  const { d, act, Badge, demo } = props,
     inc = d.room.incident,
     { banks, hospitals, shops } = resources(d),
     [section, set] = useState("Hospitals");
   const hours = inc?.capsule.time_to_help,
-    assigned = inc && d.dispatch.active_emergency.assigned_ambulance_id;
+    assigned = inc && d.dispatch.active_emergency.assigned_ambulance_id,
+    revision = [
+      inc?.capsule?.patient_id || "",
+      inc?.capsule?.sequence_id || "",
+      inc?.ack_at || "",
+      assigned || "",
+      d.room?.closed_id || "",
+      String(d.ledger?.valid ?? ""),
+      d.ledger?.head || "",
+    ].join("|");
   return (
     <div className="two">
       <Panel
@@ -121,6 +533,9 @@ export function Response(props) {
         <h3>Badge and acknowledgement</h3>
         <Badge {...props} />
       </Panel>
+      <section className="wide">
+        <IncidentHistory demo={demo} revision={revision} />
+      </section>
       <section className="wide">
         <Panel
           title="Medical resources"

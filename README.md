@@ -32,6 +32,7 @@ No emergency service is contacted. Inventory, dispatch and travel times are simu
 - [AI handoff](docs/HANDOFF.md) is a standalone continuation prompt with a file map, test commands, open work and acceptance checks.
 - [Sources and map licensing](docs/SOURCES.md) records the upstream projects and map provenance.
 - [Original proposal](docs/original-brief.txt) preserves the initial scope for reference.
+- [UNO Q and NXP bring-up](docs/BRAIN_BRINGUP.md) documents the gateway deployment and the first microcontroller bench check.
 
 ## Verify
 

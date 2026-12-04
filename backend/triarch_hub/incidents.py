@@ -11,7 +11,8 @@ from backend.merge_engine.dispatch_engine import (
 from backend.merge_engine.engine import merge_engine
 from backend.merge_engine.models import CaseCapsule, Vitals
 
-from .breathenet_engine import ANCHOR, CRITICAL
+from . import incident_archive
+from .breathenet_engine import ANCHOR, CRITICAL, public_room
 from .database import append
 
 drill_dispatch = DispatchCoordinator()
@@ -51,13 +52,14 @@ def sign(db, s):
     cap = incident["capsule"]
     cap["sequence_id"] += 1
     incident["capsule"] = sign_capsule(cap)
-    append(
+    record_hash = append(
         db,
         "sos",
         incident["capsule"],
         sig=incident["capsule"]["hmac_signature"],
         ok=True,
     )
+    incident_archive.record_capsule(db, incident, record_hash)
 
 
 def attach(db, s, badge):
@@ -112,6 +114,36 @@ def trigger(db, s, flag):
         sign(db, s)
 
 
+def respond(db, s, resolve, via):
+    inc = s.get("incident")
+    if not inc:
+        raise HTTPException(409, "No open SOS")
+    now = time.time()
+    if resolve:
+        if inc.get("ack_at") is None:
+            raise HTTPException(409, "Acknowledge this incident before resolving it.")
+        if s["hazard_state"] in CRITICAL:
+            raise HTTPException(409, "Critical readings are still present.")
+        flags = inc["capsule"]["red_flags"]
+        environmental = any(f in ("ACTIVE_FLAME", "SMOKE_GAS_EXPOSURE") for f in flags)
+        if environmental and public_room(s)["hazard_state"] not in ("OPTIMAL", "DEGRADED_AIR"):
+            raise HTTPException(409, "Wait for fresh room readings before resolving this alert.")
+        incident_archive.record_transition(db, inc, "resolved", now)
+        s["closed_id"] = inc["capsule"]["patient_id"]
+        s.pop("assigned", None)
+        s["incident"] = None
+        s["critical"] = 0
+        action = "ALARM_RESET"
+    else:
+        if inc.get("ack_at") is not None:
+            raise HTTPException(409, "Already acknowledged. Resolve separately after checking the room.")
+        inc.update(ack_at=now, response_time_s=now - inc["capsule"]["timestamp"])
+        incident_archive.record_transition(db, inc, "acknowledged", now)
+        action = "ALARM_ACK"
+    append(db, action, dict(via=via, incident=inc["capsule"]["patient_id"]))
+    return action
+
+
 def scan(db, s, uid, reset=False):
     uid = uid.upper()
     row = db.execute(
@@ -128,26 +160,12 @@ def scan(db, s, uid, reset=False):
         if inc:
             attach(db, s, badge)
     else:
-        if not inc:
-            raise HTTPException(409, "No open SOS")
-        delay = now - inc["capsule"]["timestamp"]
-        if reset or inc["ack_at"]:
-            if not inc["ack_at"] or s["hazard_state"] in CRITICAL:
-                raise HTTPException(
-                    409,
-                    "Acknowledge first and clear the critical reading before reset.",
-                )
-            action = "ALARM_RESET"
-            s["closed_id"] = inc["capsule"]["patient_id"]
-            s.pop("assigned", None)
-            s["incident"] = None
-            s["critical"] = 0
-        else:
-            action = "ALARM_ACK"
-            inc.update(ack_at=now, response_time_s=delay)
+        action = respond(db, s, reset, "badge")
+        delay = inc.get("response_time_s")
     s["badge"] = dict(badge, action=action)
     db.execute(
         "INSERT INTO rfid_logs VALUES(NULL,?,?,?,?,?,?)",
         (now, uid, badge["role"], action, delay, 1),
     )
-    append(db, action, dict(role=badge["role"], response_time_s=delay))
+    if badge["role"] == "RESIDENT":
+        append(db, action, dict(role=badge["role"], response_time_s=delay))

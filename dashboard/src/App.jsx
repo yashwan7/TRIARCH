@@ -1,883 +1,1184 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Map,
-  Wind,
-  Siren,
-  Leaf,
-  ShieldCheck,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
   Activity,
-  FlaskConical,
-  MapPin,
-  Wifi,
-  WifiOff,
-  Sparkles,
-  X,
-  Monitor,
-  Building2,
-  Ambulance,
-  HeartPulse,
-  Fan,
-  Blinds,
+  BellRing,
+  Check,
   ChevronRight,
-  Play,
-  TriangleAlert,
+  Clock3,
+  ClipboardList,
+  Download,
+  Droplets,
+  Flame,
+  FlaskConical,
+  Gauge,
+  History,
+  Hospital,
+  LayoutDashboard,
+  Monitor,
+  Radio,
+  Settings2,
+  ShieldCheck,
+  Siren,
+  Thermometer,
+  Wind,
+  X,
+  Zap,
+  Volume2,
+  WifiOff,
 } from "lucide-react";
-import CityMap, { resources } from "./components/CityMap";
-import { Response, Carbon, Trust, Copilot } from "./components/Desks";
-import { fmt, words, Panel, Metric, Row, Pill, when } from "./components/ui";
-
+import ward from "./room.svg";
+const Engineering = lazy(() => import("./Engineering"));
+const params = new URLSearchParams(location.search);
+const demo = params.get("mode") === "demo",
+  kiosk = location.pathname === "/kiosk";
+const mode = demo ? "demo" : "live";
 const tabs = [
-  ["City command", Map, "city"],
-  ["BreatheNet live", Wind, "air"],
-  ["Emergency response", HeartPulse, "response"],
-  ["Carbon desk", Leaf, "carbon"],
-  ["Trust & ledger", ShieldCheck, "trust"],
+  ["ward", "Ward overview", LayoutDashboard],
+  ["response", "Response", BellRing],
+  ["energy", "Energy", Zap],
 ];
 const scenarios = [
-  ["NORMAL", "Normal"],
+  ["NORMAL", "Normal conditions"],
   ["STALE_AIR", "Poor air"],
-  ["SMOKE", "Smoke"],
-  ["ALCOHOL", "VOC spike"],
-  ["FIRE", "Flame"],
+  ["SMOKE", "Smoke alert"],
+  ["FIRE", "Flame alert"],
   ["RECOVERY", "Recovery"],
 ];
-const kiosk = location.pathname === "/kiosk";
-function Logo() {
-  return (
-    <div className="logo">
-      <svg viewBox="0 0 42 40" fill="none" aria-hidden="true">
-        <path d="M21 3 39 35H29L16 12Z" fill="#5af2d1" />
-        <path d="M14 16 3 35H13L19 25Z" fill="#2cbab4" />
-        <path d="M20.8 28 17 35H25Z" fill="#b5ffec" />
-      </svg>
-      TRIARCH
-    </div>
-  );
-}
-function Gauge({ s, large = false }) {
-  const color = s.hazard_state.startsWith("CRITICAL")
-    ? "#ff697c"
-    : s.score == null
-      ? "#889cb3"
-      : s.score < 35
-        ? "#ff697c"
-        : s.score < 70
-          ? "#ffbc69"
-          : "#51dec0";
-  return (
-    <div
-      className={"gauge " + (large ? "large" : "")}
-      title={
-        "Score penalties including acoustic contribution · " +
-        Object.entries(s.penalties || {})
-          .map(([k, v]) => k + " " + fmt(v, 1))
-          .join(" · ")
-      }
-    >
-      <svg viewBox="0 0 120 120">
-        <circle cx="60" cy="60" r="51" stroke="#263445" />
-        <circle
-          cx="60"
-          cy="60"
-          r="51"
-          stroke={color}
-          strokeLinecap="round"
-          strokeDasharray={(s.score || 0) * 3.204 + " 321"}
-          transform="rotate(-90 60 60)"
-        />
-      </svg>
-      <strong>{fmt(s.score, 0)}</strong>
-      <small>/ 100</small>
-    </div>
-  );
-}
-function Health({ d, go }) {
-  const s = d.room,
-    a = s.nodes.node_breathe_1 || {},
-    b = s.nodes.node_breathe_2 || {};
-  return (
-    <Panel
-      title="Building health"
-      action={
-        <button
-          className="icon"
-          aria-label="Open BreatheNet"
-          onClick={() => go(1)}
-        >
-          <ChevronRight />
-        </button>
-      }
-    >
-      <div className="health">
-        <Gauge s={s} />
-        <div>
-          <h3>Room A</h3>
-          <p>
-            BreatheNet ·{" "}
-            {s.source === "simulated" ? "Demo building" : "Local building"}
-          </p>
-          <Pill tone={tone(s)}>{words(s.hazard_state)}</Pill>
-        </div>
-      </div>
-      <Row label="Temperature" value={fmt(a.temp_c, 1) + " °C"} />
-      <Row label="Humidity" value={fmt(a.rh_pct, 0) + " %"} />
-      <Row label="Power draw" value={fmt(d.carbon.power_w, 1) + " W"} />
-      <Row
-        label="Fan feedback"
-        value={
-          b.fan_actual == null ? "Unknown" : b.fan_actual ? "Running" : "Off"
-        }
-      />
-    </Panel>
-  );
-}
-function tone(s) {
-  return s.hazard_state.startsWith("CRITICAL")
-    ? "red"
-    : s.hazard_state === "OPTIMAL"
-      ? "green"
-      : "amber";
-}
-function City({ d, go }) {
-  const s = d.room,
-    inc = s.incident,
-    { hospitals, units, banks } = resources(d);
-  const available = units.filter(
-    (u) =>
-      !u.stale_gps &&
-      !["OFFLINE", "TRANSPORTING", "ACCEPTED", "EN ROUTE", "ON SCENE"].includes(
-        u.status,
-      ) &&
-      u.assignment_state !== "ASSIGNED",
-  );
-  const near = inc ? banks.find((b) => b.units > 0) : banks[0];
-  return (
-    <>
-      <div className="metrics">
-        <Metric
-          icon={Building2}
-          label="Monitored buildings"
-          value={s.score == null ? 0 : 1}
-          note="Koramangala sector"
-        />
-        <Metric
-          icon={Siren}
-          color="red"
-          label="Open SOS"
-          value={inc ? 1 : 0}
-          note={
-            inc
-              ? inc.ack_at
-                ? "Acknowledged"
-                : "Response needed"
-              : "No active incidents"
-          }
-        />
-        <Metric
-          icon={Ambulance}
-          color="blue"
-          label="Response units"
-          value={available.length}
-          suffix={" / " + units.length}
-          note="Demo units available"
-        />
-        <Metric
-          icon={Leaf}
-          color="lime"
-          label="CO₂e avoided"
-          value={fmt(d.carbon.co2_avoided_kg * 1000, 2)}
-          suffix=" g"
-          note="Estimated savings"
-        />
-      </div>
-      <div className="cityGrid">
-        <CityMap d={d} onSOS={() => go(2)} />
-        <div className="stack">
-          <Health d={d} go={go} />
-          <Panel
-            title="Response network"
-            action={
-              <button
-                className="icon"
-                aria-label="Open emergency response"
-                onClick={() => go(2)}
-              >
-                <ChevronRight />
-              </button>
-            }
-          >
-            <Row
-              label="Nearest hospital"
-              value={hospitals[0]?.eta_mins + " min"}
-            />
-            <p>{hospitals[0]?.name}</p>
-            <Row
-              label={
-                inc?.blood_group
-                  ? "Badge group " + inc.blood_group
-                  : "Nearby blood bank"
-              }
-              value={near ? near.units + " units" : "No match"}
-            />
-            <p>{near?.name}</p>
-            <small>Simulated availability and travel times</small>
-          </Panel>
-        </div>
-      </div>
-      <Panel
-        title="Recent activity"
-        action={
-          <button className="link" onClick={() => go(4)}>
-            View ledger
-          </button>
-        }
-      >
-        {d.events.slice(0, 4).map((e) => (
-          <Row
-            key={e.id}
-            label={
-              <>
-                <Activity />
-                {words(e.kind)}
-              </>
-            }
-            value={when(e.ts)}
-          />
-        ))}
-        {!d.events.length && <p>Waiting for the first gateway event.</p>}
-      </Panel>
-    </>
-  );
-}
-function Controls({ d, act, compact = false }) {
-  const s = d.room,
-    c = s.cmd;
-  const change = (patch) => act("breathenet/control", patch);
-  return (
-    <>
-      <button
-        disabled={c.hold}
-        onClick={() => change({ fan_relay: c.fan_relay ? 0 : 1 })}
-      >
-        <Fan />
-        Fan {c.fan_relay ? "on" : "off"}
-      </button>
-      <button
-        disabled={c.hold}
-        onClick={() => change({ servo_angle: c.servo_angle ? 0 : 90 })}
-      >
-        <Blinds />
-        Shade {c.servo_angle}°
-      </button>
-      {!compact && (
-        <>
-          <label className="range">
-            Shade angle{" "}
-            <input
-              type="range"
-              min="0"
-              max="90"
-              defaultValue={c.servo_angle}
-              key={c.servo_angle}
-              disabled={c.hold}
-              onPointerUp={(e) =>
-                change({ servo_angle: +e.currentTarget.value })
-              }
-              onKeyUp={(e) => change({ servo_angle: +e.currentTarget.value })}
-            />
-          </label>
-          <button onClick={() => change({ auto_mode: true })}>
-            Resume automatic control
-          </button>
-          <button
-            onClick={() =>
-              act(
-                "breathenet/calibrate",
-                {},
-                "Baseline saved for the next sample",
-              )
-            }
-          >
-            Calibrate baseline
-          </button>
-        </>
-      )}
-    </>
-  );
-}
-function Badge({ d, act, demo }) {
-  const s = d.room;
-  return (
-    <>
-      <p>
-        {s.badge
-          ? words(s.badge.action) +
-            " · " +
-            (s.badge.blood_group || s.badge.full_name)
-          : "No badge scanned"}
-      </p>
-      {demo ? (
-        <div className="actions">
-          <button onClick={() => act("breathenet/rfid-scan", { uid: "A001" })}>
-            Tap resident · O+
-          </button>
-          <button
-            disabled={!s.incident}
-            onClick={() => act("breathenet/rfid-scan", { uid: "B002" })}
-          >
-            {s.incident?.ack_at ? "Reset alarm" : "Acknowledge as warden"}
-          </button>
-        </div>
-      ) : (
-        <p>Badge scans require a provisioned reader.</p>
-      )}
-      {s.incident?.ack_at && (
-        <p>
-          Acknowledged in {fmt(s.incident.response_time_s, 1)} s. Clear critical
-          readings before a second warden tap resets the alarm.
-        </p>
-      )}
-    </>
-  );
-}
-function Air(props) {
-  const { d } = props,
-    s = d.room,
-    a = s.nodes.node_breathe_1 || {},
-    b = s.nodes.node_breathe_2 || {},
-    c = d.carbon;
-  return (
-    <div className="two">
-      <Panel
-        title="Room air & safety"
-        action={<Pill tone={tone(s)}>{words(s.hazard_state)}</Pill>}
-      >
-        <Gauge s={s} large />
-        <p>
-          Room A · Relative sensor score. Hover over the ring for penalty
-          details.
-        </p>
-        <svg
-          className="trend"
-          viewBox="0 0 300 72"
-          preserveAspectRatio="none"
-          aria-label="Recent room scores"
-        >
-          <path d="M0 25H300" stroke="#526172" strokeDasharray="4 4" />
-          <polyline
-            points={d.history
-              .map((p, i) =>
-                p.score == null
-                  ? ""
-                  : (i * 300) / Math.max(1, d.history.length - 1) +
-                    "," +
-                    (67 - p.score * 0.6),
-              )
-              .join(" ")}
-            fill="none"
-            stroke="#51dec0"
-            strokeWidth="2"
-          />
-        </svg>
-        <small>Last {d.history.length} samples · dashed line marks 70</small>
-      </Panel>
-      <Panel title="Sensor readings">
-        <Row label="Air · MQ135" value={fmt(a.mq135, 0) + " raw"} />
-        <Row label="VOC · MQ3" value={fmt(b.mq3, 0) + " raw"} />
-        <Row
-          label="Temperature / humidity"
-          value={fmt(a.temp_c, 1) + " °C / " + fmt(a.rh_pct, 0) + "%"}
-        />
-        <Row
-          label="Flame input"
-          value={a.flame == null ? "Unknown" : a.flame ? "Triggered" : "Clear"}
-        />
-        <Row label="Daylight" value={fmt(a.ldr_pct, 0) + "%"} />
-        <Row
-          label="Load"
-          value={fmt(c.power_w, 2) + " W · " + fmt(b.current_a, 3) + " A"}
-        />
-      </Panel>
-      <Panel
-        title="Room controls"
-        action={
-          <Pill>
-            {s.cmd.hold ? "Held" : s.cmd.auto_mode ? "Automatic" : "Manual"}
-          </Pill>
-        }
-      >
-        <p>Buttons show requested states. Tap to toggle.</p>
-        <div className="actions">
-          <Controls {...props} />
-        </div>
-        <p>
-          Reported fan{" "}
-          {b.fan_actual == null ? "unknown" : b.fan_actual ? "on" : "off"} ·
-          shade {fmt(a.servo_actual, 0)}°
-        </p>
-      </Panel>
-      <Panel title="Emergency badge">
-        <Badge {...props} />
-      </Panel>
-      <Panel title="Estimated impact">
-        <Row label="Energy saved" value={fmt(c.kwh_saved, 6) + " kWh"} />
-        <Row label="CO₂e avoided" value={fmt(c.co2_avoided_kg, 6) + " kg"} />
-        <Row
-          label="Derived mitigation"
-          value={fmt(c.derived_mitigation_hours, 5) + " occupant-hours"}
-        />
-        <p>
-          Counts improving readings during automated mitigation for{" "}
-          {c.occupants} assumed occupants. This cannot establish avoided
-          exposure.
-        </p>
-      </Panel>
-    </div>
-  );
-}
-function Kiosk(props) {
-  const { d, sos, demo, error } = props,
-    s = d.room,
-    a = s.nodes.node_breathe_1 || {},
-    b = s.nodes.node_breathe_2 || {},
-    [badge, set] = useState(false);
-  return (
-    <main className="kiosk">
-      <header>
-        <strong>{fmt(s.score, 0)}</strong>
-        <span>
-          {incLabel(s)}
-          <small>
-            {demo ? "SIMULATION" : "LOCAL"} ·{" "}
-            {d.ledger.valid ? "Ledger OK" : "Check ledger"}
-          </small>
-        </span>
-      </header>
-      {error && <small role="alert">{error}</small>}
-      <div className="tiles">
-        {[
-          ["Air / VOC", fmt(a.mq135, 0) + " / " + fmt(b.mq3, 0)],
-          ["Temp / RH", fmt(a.temp_c, 0) + "° / " + fmt(a.rh_pct, 0) + "%"],
-          ["Power", fmt(d.carbon.power_w, 1) + " W"],
-          ["Demo credits", fmt(d.wallet.available, 4)],
-        ].map(([k, v]) => (
-          <div key={k}>
-            <small>{k}</small>
-            {v}
-          </div>
-        ))}
-      </div>
-      <footer>
-        <Controls {...props} compact />
-        <button className="danger" onClick={sos}>
-          SOS
-        </button>
-        <button onClick={() => set(true)}>RFID</button>
-      </footer>
-      {badge && (
-        <div className="kBadge">
-          <button onClick={() => set(false)}>Close</button>
-          <Badge {...props} />
-          <a href={"/?mode=" + (demo ? "demo" : "live")}>Dashboard</a>
-        </div>
-      )}
-    </main>
-  );
-}
-function incLabel(s) {
-  return (s.incident ? "SOS · " : "") + words(s.hazard_state);
-}
-async function request(path, demo, body) {
-  const r = await fetch("/api/" + path + "?demo=" + (demo ? 1 : 0), {
+const reasons = {
+  smoke: "Air warning",
+  fire: "Flame alert",
+  panic: "SOS button",
+  manual: "Manual SOS",
+  unknown: "Room alert",
+};
+const labels = {
+  WAITING: "Awaiting readings",
+  PARTIAL: "Incomplete readings",
+  STALE: "Readings expired",
+  CALIBRATING: "Sensors warming up",
+  OPTIMAL: "Within prototype thresholds",
+  DEGRADED_AIR: "Review room air",
+  CRITICAL_FIRE: "Flame warning",
+  CRITICAL_GAS: "Air warning",
+};
+const statuses = {
+  missing: "No readings",
+  stale: "Stale",
+  warming: "Warming up",
+  reporting: "Reporting",
+};
+const A = "node_breathe_1",
+  B = "node_breathe_2";
+const fmt = (n, unit = "", digits = 2) =>
+  n == null
+    ? "—"
+    : n.toLocaleString("en-IN", { maximumFractionDigits: digits }) + unit;
+const stamp = (t) =>
+  t == null
+    ? "No sample"
+    : new Date(typeof t === "number" ? t * 1000 : t).toLocaleString("en-IN", {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
+const seconds = (t) => Date.parse(t) / 1000;
+const duration = (n) =>
+  n == null || !Number.isFinite(n)
+    ? "—"
+    : Math.max(0, Math.floor(n / 60)) +
+      "m " +
+      String(Math.max(0, Math.floor(n) % 60)).padStart(2, "0") +
+      "s";
+const bool = (v, on, off) => (v == null ? "—" : v ? on : off);
+const url = (p) => "/api/" + p + "?demo=" + Number(demo);
+async function api(path, body) {
+  const res = await fetch(url(path), {
     method: body === undefined ? "GET" : "POST",
+    cache: "no-store",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(8000),
   });
-  if (!r.ok) {
-    const data = await r.json().catch(() => ({}));
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data)
     throw Error(
-      typeof data.detail === "string"
+      typeof data?.detail === "string"
         ? data.detail
-        : data.detail?.[0]?.msg || "Gateway error " + r.status,
+        : "Gateway request failed (" + res.status + ")",
     );
-  }
-  return r.json();
+  return data;
 }
-export default function App() {
-  const [demo, setDemo] = useState(
-      new URLSearchParams(location.search).get("mode") !== "live",
-    ),
-    [tab, setTab] = useState(
-      Math.max(
-        0,
-        tabs.findIndex((t) => "#" + t[2] === location.hash),
-      ),
-    ),
+function Modal({ title, close, children }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === ref.current) close();
+      }}
+    >
+      <div className="inside">
+        <div className="lineup">
+          <h2>{title}</h2>
+          <button aria-label="Close" className="square" onClick={close}>
+            <X />
+          </button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+function Tag({ tone = "", children }) {
+  return <span className={"tag " + tone}>{children}</span>;
+}
+function Box({ title, icon: I, action, children, extra = "" }) {
+  return (
+    <section className={"box " + extra}>
+      <div className="lineup">
+        <h2>
+          {I && <I />}
+          {title}
+        </h2>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+function Value({ label, value, icon: I }) {
+  return (
+    <div className="reading">
+      <span>
+        {I && <I />}
+        {label}
+      </span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+function Empty({ icon: I, title, children }) {
+  return (
+    <div className="empty">
+      <I />
+      <strong>{title}</strong>
+      <p>{children}</p>
+    </div>
+  );
+}
+function Timer({ d, inc }) {
+  const [now, set] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => set(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <strong className="timer">
+      {duration(
+        (d.acknowledged_at ?? now / 1000 + d.offset) - seconds(inc.opened_at),
+      )}
+    </strong>
+  );
+}
+function Sensors({ d }) {
+  const a = d.nodes[A].values,
+    b = d.nodes[B].values;
+  const groups = [
+    [
+      "Air and comfort",
+      A,
+      [
+        ["MQ135 · raw response", fmt(a.mq135, " counts")],
+        ["DHT11 · temperature", fmt(a.temp_c, " °C")],
+        ["DHT11 · humidity", fmt(a.rh_pct, "%")],
+        ["Flame input", bool(a.flame, "Triggered", "Inactive")],
+        ["Daylight · LDR", fmt(a.ldr_pct, "%")],
+        ["Shade position feedback", fmt(a.servo_actual, "°")],
+      ],
+    ],
+    [
+      "Activity and maintenance",
+      B,
+      [
+        ["Sound · relative RMS", fmt(b.sound_rms, " counts")],
+        ["PIR motion", bool(b.motion, "Detected", "No motion signal")],
+        [
+          "Infrared obstacle",
+          bool(b.obstacle, "Detected", "No obstacle signal"),
+        ],
+        ["Ultrasonic distance", fmt(b.distance_cm, " cm")],
+        ["Water probe", bool(b.water_detected, "Wet", "Dry")],
+        ["Water · raw", fmt(b.water_raw, " counts")],
+        ["Planter moisture", fmt(b.soil_pct, "%")],
+        ["Soil · raw", fmt(b.soil_raw, " counts")],
+      ],
+    ],
+    [
+      "Support systems",
+      B,
+      [
+        ["MQ7 · experimental raw input", fmt(b.mq7_raw, " counts")],
+        ["Physical SOS input", bool(b.sos, "Pressed", "Released")],
+        ["GPS fix", b.gps?.join(", ") ?? "—"],
+        ["Fan feedback", bool(b.fan_actual, "Running", "Off")],
+        ["Validated DC power", fmt(d.energy.power_w, " W", 4)],
+      ],
+    ],
+  ];
+  return (
+    <>
+      <p>
+        {demo
+          ? "These are isolated drill inputs."
+          : "Only current device samples appear here."}{" "}
+        A dash means unavailable. Raw readings cannot establish exposure,
+        occupancy or patient condition.
+      </p>
+      {groups.map(([title, node, items]) => (
+        <section className="group" key={title}>
+          <h3>{title}</h3>
+          <small>
+            Node {node === A ? "A" : "B"} · {statuses[d.nodes[node].status]} ·{" "}
+            {stamp(d.nodes[node].ts)}
+          </small>
+          {items.map(([label, value]) => (
+            <Value key={label} {...{ label, value }} />
+          ))}
+        </section>
+      ))}
+      <p>
+        RFID acknowledgements appear in the incident timeline. The MQ7 needs
+        separate heater validation. No alcohol sensor is fitted.
+      </p>
+      {d.penalties && (
+        <section className="group">
+          <h3>Room index deductions</h3>
+          <p>
+            The relative index starts at 100. Prototype thresholds apply to
+            available inputs. A flame warning caps the index at 10.
+          </p>
+          {Object.entries(d.penalties)
+            .filter(([k, v]) => k !== "voc" || v > 0)
+            .map(([k, v]) => (
+              <Value key={k} label={k} value={fmt(v, " points")} />
+            ))}
+        </section>
+      )}
+    </>
+  );
+}
+function IncidentList({ items, open }) {
+  if (!items.length)
+    return (
+      <Empty icon={ClipboardList} title="No incidents recorded">
+        Local alerts and staff actions will appear here.
+      </Empty>
+    );
+  return items.map((x) => (
+    <button key={x.id} className="record" onClick={() => open(x.id)}>
+      <span>
+        <b>{reasons[x.category]}</b>
+        <small>{stamp(x.opened_at)}</small>
+      </span>
+      <Tag
+        tone={
+          x.status === "open"
+            ? "alarm"
+            : x.status === "acknowledged"
+              ? "warn"
+              : "ok"
+        }
+      >
+        {x.status}
+      </Tag>
+      <ChevronRight />
+    </button>
+  ));
+}
+function Ward({ d, show, go, active, open, lost }) {
+  const a = d.nodes[A].values,
+    b = d.nodes[B].values,
+    count = Object.values(d.nodes).filter(
+      (n) => n.status === "reporting",
+    ).length;
+  const warning = d.hazard.startsWith("CRITICAL"),
+    good = d.hazard === "OPTIMAL" && !active && !lost;
+  const title = lost
+    ? "Gateway disconnected"
+    : active
+      ? active.status === "open"
+        ? "Response needed"
+        : "Staff acknowledged"
+      : (labels[d.hazard] ?? "Check room status");
+  const detail = lost
+    ? "Last snapshot only. Reconnecting to the local gateway."
+    : active
+      ? reasons[active.category] + " · Open Response for the incident timeline."
+      : !count
+        ? "Waiting for a signed sensor packet. Readings will appear as each node connects."
+        : d.score == null
+          ? "The room index needs fresh, complete readings from both nodes."
+          : "Relative room index " +
+            fmt(d.score, " / 100", 0) +
+            ". " +
+            (demo
+              ? "Based on simulated readings."
+              : "Based on recent environmental readings.");
+  return (
+    <>
+      <div className="layout">
+        <section className="hero">
+          <div className="intro">
+            <span className="overline">
+              <Hospital /> {d.room}
+            </span>
+            <h2>{title}</h2>
+            <p>{detail}</p>
+            <button onClick={() => (active ? go("response") : show("system"))}>
+              {active ? "Open response" : "View connections"}
+              <ChevronRight />
+            </button>
+          </div>
+          <img src={ward} alt="Illustration of a hospital room" />
+          <div className="herofoot">
+            <Tag
+              tone={
+                lost ? "warn" : active || warning ? "alarm" : good ? "ok" : ""
+              }
+            >
+              {lost
+                ? "Snapshot"
+                : active
+                  ? "Active SOS"
+                  : demo
+                    ? "Drill readings"
+                    : count
+                      ? "Device readings"
+                      : "Awaiting data"}
+            </Tag>
+            <span>{count} of 2 nodes reporting</span>
+          </div>
+        </section>
+        <Box
+          title="Room conditions"
+          icon={Activity}
+          action={
+            <button className="textBtn" onClick={() => show("sensors")}>
+              All sensors
+              <ChevronRight />
+            </button>
+          }
+        >
+          <Value
+            icon={Thermometer}
+            label="Temperature"
+            value={fmt(a.temp_c, " °C")}
+          />
+          <Value icon={Droplets} label="Humidity" value={fmt(a.rh_pct, "%")} />
+          <Value
+            icon={Wind}
+            label="Air sensor · MQ135"
+            value={fmt(a.mq135, " counts")}
+          />
+          <Value
+            icon={Flame}
+            label="Flame input"
+            value={bool(a.flame, "Triggered", "Inactive")}
+          />
+          <Value
+            icon={Volume2}
+            label="Sound level"
+            value={fmt(b.sound_rms, " RMS")}
+          />
+        </Box>
+      </div>
+      {(b.water_detected || b.obstacle) && (
+        <div className="callout">
+          Maintenance check ·{" "}
+          {[
+            b.water_detected && "Water detected",
+            b.obstacle && "Obstacle signal",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
+      )}
+      <div className="layout">
+        <Box
+          title="Recent incidents"
+          icon={History}
+          action={
+            <button className="textBtn" onClick={() => go("response")}>
+              View history
+              <ChevronRight />
+            </button>
+          }
+        >
+          <IncidentList items={d.incidents.slice(0, 3)} open={open} />
+        </Box>
+        <Box
+          title="Fan energy"
+          icon={Zap}
+          action={
+            <button className="textBtn" onClick={() => go("energy")}>
+              Details
+              <ChevronRight />
+            </button>
+          }
+        >
+          <div className="numbers">
+            <div>
+              <small>Current power</small>
+              <strong>{fmt(d.energy.power_w, " W", 4)}</strong>
+            </div>
+            <div>
+              <small>Recorded energy</small>
+              <strong>{fmt(d.energy.wh, " Wh", 5)}</strong>
+            </div>
+          </div>
+          <p>
+            {d.energy.power_w == null
+              ? "Waiting for a validated voltage and current pair."
+              : demo
+                ? "Simulated DC fan circuit."
+                : "Measured DC fan circuit only."}
+          </p>
+        </Box>
+      </div>
+    </>
+  );
+}
+function Report({ id, revision }) {
+  const [r, set] = useState(null),
+    [error, fail] = useState("");
+  useEffect(() => {
+    let current = true;
+    api("response/incidents/" + id + "/report")
+      .then((x) => {
+        if (current) {
+          set(x);
+          fail("");
+        }
+      })
+      .catch((e) => {
+        if (current) fail(e.message);
+      });
+    return () => {
+      current = false;
+    };
+  }, [id, revision]);
+  if (error) return <p role="alert">{error}</p>;
+  if (!r || r.incident.id !== id) return <p>Loading incident…</p>;
+  const start = seconds(r.incident.opened_at),
+    ack = r.timeline.find((e) => e.kind === "acknowledged");
+  return (
+    <>
+      <p>
+        {reasons[r.incident.category]} · {r.incident.status} ·{" "}
+        {demo ? "Simulation" : "Device record"}
+      </p>
+      <small>{id}</small>
+      <ol className="timeline">
+        {r.timeline.map((e) => (
+          <li key={e.kind}>
+            <b>{e.label}</b>
+            <small>{stamp(e.timestamp)}</small>
+          </li>
+        ))}
+      </ol>
+      <Value
+        label="Time to acknowledge"
+        value={ack ? duration(seconds(ack.timestamp) - start) : "—"}
+      />
+      <Value
+        label="Time to resolve"
+        value={
+          r.incident.closed_at
+            ? duration(seconds(r.incident.closed_at) - start)
+            : "—"
+        }
+      />
+      <Value
+        label="Capsule signature"
+        value={
+          r.integrity.capsule_signature_valid ? "Verified" : "Check failed"
+        }
+      />
+      <Value label="Local ledger" value={r.integrity.ledger_status} />
+      <a
+        className="button primary"
+        download
+        href={url("response/incidents/" + id + "/report")}
+      >
+        <Download />
+        Download JSON report
+      </a>
+    </>
+  );
+}
+function ResponsePage({ d, active, open, show, act, disabled }) {
+  const [filter, set] = useState("all");
+  return (
+    <div className="layout">
+      <Box title="Current response" icon={BellRing}>
+        {!active ? (
+          <Empty icon={ShieldCheck} title="No open SOS on this gateway">
+            Use Raise SOS to start a local incident. No external service is
+            contacted.
+          </Empty>
+        ) : (
+          <>
+            <p>
+              <Tag tone={active.status === "open" ? "alarm" : "warn"}>
+                {active.status}
+              </Tag>
+            </p>
+            <h2>
+              {d.room} · {reasons[active.category]}
+            </h2>
+            <p>Opened {stamp(active.opened_at)}</p>
+            {d.flags.length > 1 && (
+              <p>
+                Also reported ·{" "}
+                {d.flags
+                  .slice(1)
+                  .map((x) => x.replaceAll("_", " ").toLowerCase())
+                  .join(", ")}
+              </p>
+            )}
+            <div className="reading">
+              <span>
+                {d.acknowledged_at
+                  ? "Acknowledged after"
+                  : "Waiting for acknowledgement"}
+              </span>
+              <Timer d={d} inc={active} />
+            </div>
+            <div className="buttons">
+              {d.acknowledged_at ? (
+                <button
+                  disabled={disabled}
+                  className="primary"
+                  onClick={() => show("resolve")}
+                >
+                  Resolve after room check
+                </button>
+              ) : (
+                <>
+                  <button
+                    disabled={disabled}
+                    className="primary"
+                    onClick={() =>
+                      act(
+                        "response/incidents/" + active.id + "/acknowledge",
+                        {},
+                      )
+                    }
+                  >
+                    <Check />
+                    Acknowledge
+                  </button>
+                  {demo && (
+                    <button
+                      disabled={disabled}
+                      onClick={() =>
+                        act("breathenet/rfid-scan", { uid: "B002" })
+                      }
+                    >
+                      Simulate staff badge
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+            <Report
+              key={active.id}
+              id={active.id}
+              revision={active.status + d.flags.join()}
+            />
+          </>
+        )}
+      </Box>
+      <Box
+        title="Incident history"
+        icon={History}
+        action={
+          <select
+            aria-label="Filter incidents"
+            value={filter}
+            onChange={(e) => set(e.target.value)}
+          >
+            {["all", "open", "acknowledged", "resolved"].map((x) => (
+              <option key={x} value={x}>
+                {x === "all" ? "All statuses" : x}
+              </option>
+            ))}
+          </select>
+        }
+      >
+        <IncidentList
+          items={d.incidents.filter(
+            (x) => filter === "all" || x.status === filter,
+          )}
+          open={open}
+        />
+      </Box>
+    </div>
+  );
+}
+function Energy({ d, act, disabled }) {
+  const e = d.energy,
+    run = e.runs.find((r) => r.stop == null);
+  return (
+    <>
+      <div className="layout">
+        <Box title="Monitored fan circuit" icon={Zap}>
+          <div className="numbers">
+            <div>
+              <small>Power now</small>
+              <strong>{fmt(e.power_w, " W", 4)}</strong>
+            </div>
+            <div>
+              <small>Integrated energy</small>
+              <strong>{fmt(e.wh, " Wh", 5)}</strong>
+            </div>
+          </div>
+          <Value label="Valid sample coverage" value={duration(e.seconds)} />
+          <Value label="Last valid meter sample" value={stamp(e.meter_ts)} />
+          <p>
+            Power requires a validated DC voltage and current pair. Energy
+            covers recorded intervals up to 15 seconds apart. Gaps are excluded.
+          </p>
+        </Box>
+        <Box title="Compare operating periods" icon={Gauge}>
+          <p>
+            Record a baseline, stop it, then record a comparison under similar
+            conditions. Only use a nonclinical model load.
+          </p>
+          <div className="buttons">
+            {run ? (
+              <button disabled={disabled} onClick={() => act("runs/stop", {})}>
+                Stop {run.mode === "baseline" ? "baseline" : "comparison"}
+              </button>
+            ) : (
+              <>
+                {["baseline", "optimized"].map((m) => (
+                  <button
+                    key={m}
+                    disabled={disabled || e.power_w == null}
+                    onClick={() => act("runs/start", { mode: m })}
+                  >
+                    Start {m === "baseline" ? "baseline" : "comparison"}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+          <Value
+            label={
+              e.comparison_wh < 0
+                ? "Extra energy used"
+                : "Estimated energy avoided"
+            }
+            value={fmt(
+              e.comparison_wh == null ? null : Math.abs(e.comparison_wh),
+              " Wh",
+              5,
+            )}
+          />
+          <small>
+            Difference in mean power × comparison hours. Requires two
+            consecutive completed periods with valid readings.
+          </small>
+        </Box>
+      </div>
+      <Box title="Measurement history" icon={History}>
+        {!e.runs.length ? (
+          <Empty icon={Clock3} title="No periods recorded">
+            A fan rating alone cannot establish savings.
+          </Empty>
+        ) : (
+          e.runs.map((r) => (
+            <Value
+              key={r.id}
+              label={
+                (r.mode === "baseline" ? "Baseline" : "Comparison") +
+                " · " +
+                stamp(r.start) +
+                (r.stop ? "" : " · In progress")
+              }
+              value={
+                fmt(r.mean_w, " W avg", 4) +
+                " · " +
+                duration(r.seconds) +
+                " · " +
+                fmt(r.wh, " Wh", 5)
+              }
+            />
+          ))
+        )}
+      </Box>
+    </>
+  );
+}
+function Console() {
+  const route = () =>
+    tabs.find(([id]) => location.hash === "#" + id)?.[0] || "ward";
+  const [tab, setTab] = useState(route),
     [d, set] = useState(null),
-    [error, err] = useState(""),
     [lost, disconnect] = useState(false),
-    [drawer, open] = useState(false),
-    [drill, show] = useState(false),
-    [confirm, confirmSOS] = useState(false),
-    [notice, note] = useState(""),
+    [modal, show] = useState(""),
     [busy, lock] = useState(false),
-    [liveAlarm, alertLive] = useState(false);
-  const seq = useRef(0);
+    [error, fail] = useState(""),
+    [liveSOS, alert] = useState(false);
+  const seq = useRef(0),
+    guard = useRef(false);
   const refresh = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const v = await request("overview", demo);
-      if (n === seq.current) {
-        set(v);
+      const data = await api("station");
+      if (seq.current === n) {
+        set({ ...data, offset: data.server_time - Date.now() / 1000 });
         disconnect(false);
       }
     } catch {
-      if (n === seq.current) disconnect(true);
+      if (seq.current === n) disconnect(true);
     }
-  }, [demo]);
+  }, []);
   useEffect(() => {
-    let active = true,
-      ws,
-      timer;
+    let alive = true;
     const poll = async () => {
-      try {
-        if (demo) {
-          await request("demo/tick", true, {});
-          const live = await request("breathenet/status", false);
-          if (active) alertLive(!!live.incident);
+      if (demo) {
+        try {
+          await api("demo/tick", {});
+        } catch {
+          if (alive) fail("Drill updates paused. Check the gateway.");
         }
-      } catch {}
-      if (active) refresh();
+        try {
+          const x = await fetch("/api/station", {
+            cache: "no-store",
+            signal: AbortSignal.timeout(4000),
+          }).then((r) => r.json());
+          if (alive) alert(!!x.active_id);
+        } catch {
+          /* Keep any previous device warning visible. */
+        }
+      }
+      if (alive) refresh();
     };
     poll();
     const interval = setInterval(poll, 5000);
-    function connect() {
-      ws = new WebSocket(
-        (location.protocol === "https:" ? "wss://" : "ws://") +
-          location.host +
-          "/ws",
-      );
-      ws.onmessage = (e) => {
-        if (
-          e.data.includes("TELEMETRY_TICK") ||
-          e.data.includes("CAPACITY_UPDATE") ||
-          e.data.includes("BLOODBANK_UPDATE")
-        )
-          refresh();
-      };
-      ws.onclose = () => {
-        if (active) timer = setTimeout(connect, 2500);
-      };
-    }
-    connect();
-    return () => {
-      active = false;
-      clearInterval(interval);
-      clearTimeout(timer);
-      ws.close();
-      seq.current++;
-    };
-  }, [demo, refresh]);
-  useEffect(() => {
-    const hash = () =>
-      setTab(
-        Math.max(
-          0,
-          tabs.findIndex((t) => "#" + t[2] === location.hash),
-        ),
-      );
-    window.addEventListener("hashchange", hash);
-    return () => window.removeEventListener("hashchange", hash);
-  }, []);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => note(""), 4500);
-    return () => clearTimeout(timer);
-  }, [notice]);
-  const go = (i) => {
-    location.hash = tabs[i][2];
-    setTab(i);
-    window.scrollTo(0, 0);
-  };
-  const changeMode = () => {
-    set(null);
-    setDemo(!demo);
-    show(false);
-    open(false);
-    err("");
-    history.replaceState(
-      null,
-      "",
-      location.pathname + "?mode=" + (demo ? "live" : "demo") + location.hash,
+    const ws = new WebSocket(
+      (location.protocol === "https:" ? "wss://" : "ws://") +
+        location.host +
+        "/ws",
     );
+    ws.onmessage = (e) => {
+      if (alive && e.data.includes("TELEMETRY_TICK")) refresh();
+    };
+    const nav = () => {
+      setTab(route());
+      show("");
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", nav);
+    return () => {
+      alive = false;
+      seq.current++;
+      ws.close();
+      clearInterval(interval);
+      window.removeEventListener("hashchange", nav);
+    };
+  }, [refresh]);
+  const go = (t) => {
+    location.hash = t;
+    show("");
   };
-  async function act(path, body, message) {
-    if (busy) return;
+  async function act(path, body, next) {
+    if (guard.current || lost) return;
+    guard.current = true;
     lock(true);
-    err("");
+    fail("");
     try {
-      const result = await request(path, demo, body);
+      await api(path, body);
       await refresh();
-      if (message) note(message);
-      return result;
+      show("");
+      if (next) go(next);
     } catch (e) {
-      err(e.message);
+      fail(e.message);
+      await refresh();
     } finally {
+      guard.current = false;
       lock(false);
     }
   }
   if (!d)
     return (
-      <main className="loading">
-        <Logo />
-        <p>
-          {lost
-            ? "Gateway unavailable. Reconnecting…"
-            : "Connecting to the local gateway…"}
-        </p>
+      <main className="station boot">
+        <Activity />
+        {lost
+          ? "Gateway unavailable. Reconnecting…"
+          : "Connecting to local gateway…"}
       </main>
     );
-  const s = d.room,
-    inc = s.incident;
-  const props = {
-    d,
-    demo,
-    act,
-    go,
-    sos: () => confirmSOS(true),
-    error: lost ? "Disconnected · readings frozen" : error,
-    Badge,
-  };
-  const dialog = confirm && (
-    <div className="scrim">
-      <div role="dialog" aria-modal="true" className="dialog">
-        <h2>Raise a local SOS?</h2>
-        <p>
-          {demo
-            ? "This creates a simulated incident."
-            : "This records an incident on the gateway."}{" "}
-          No emergency service will be contacted.
-        </p>
-        <div className="actions">
-          <button onClick={() => confirmSOS(false)}>Cancel</button>
-          <button
-            className="danger"
-            disabled={busy || lost}
-            onClick={async () => {
-              confirmSOS(false);
-              if ((await act("breathenet/sos", {})) && !kiosk) go(2);
-            }}
-          >
-            Raise SOS
-          </button>
-        </div>
-      </div>
+  const active = d.incidents.find((x) => x.id === d.active_id),
+    disabled = busy || lost;
+  const open = (id) => show("report/" + id),
+    close = () => {
+      show("");
+      fail("");
+    };
+  const props = { d, active, go, show, open, act, disabled, lost };
+  const switchURL =
+    location.pathname + "?mode=" + (demo ? "live" : "demo") + "#" + tab;
+  const notice = error && (
+    <div role="alert" className="callout">
+      {error}
+      <button
+        className="square"
+        onClick={() => fail("")}
+        aria-label="Dismiss error"
+      >
+        <X />
+      </button>
     </div>
   );
-  if (kiosk)
-    return (
+  const actions = (
+    <div className="buttons">
+      {demo && (
+        <button onClick={() => show("drill")}>
+          <FlaskConical />
+          Run drill
+        </button>
+      )}
+      <button
+        className="sos"
+        disabled={disabled}
+        onClick={() => (active ? go("response") : show("sos"))}
+      >
+        <Siren />
+        {active ? "View SOS" : "Raise SOS"}
+      </button>
+    </div>
+  );
+  const dialogs = {
+    sensors: ["Sensor inventory", <Sensors d={d} />],
+    system: [
+      "Connections and tools",
       <>
-        <Kiosk {...props} />
-        {dialog}
-      </>
-    );
-  const View = [City, Air, Response, Carbon, Trust][tab];
-  return (
-    <div className="shell">
-      <aside>
-        <div className="brandRow">
-          <Logo />
+        <Value
+          label="Local gateway"
+          value={lost ? "Disconnected" : "Reachable"}
+        />
+        {[A, B].map((n, i) => (
+          <Value
+            key={n}
+            label={
+              "ESP32 " + (i ? "B" : "A") + " · " + statuses[d.nodes[n].status]
+            }
+            value={stamp(d.nodes[n].ts)}
+          />
+        ))}
+        <Value label="NXP heartbeat" value="No monitor linked" />
+        <Value
+          label="Internet access"
+          value={d.wan_drill ? "Outage drill" : "Unmeasured"}
+        />
+        <p>
+          Device timestamps reflect the last sample. A working local gateway
+          does not prove internet access or radio failover.
+        </p>
+        <div className="buttons">
+          <a className="button" href={switchURL}>
+            {demo ? "Use device data" : "Open isolated simulation"}
+          </a>
           <a
-            className="mobileKiosk"
-            href={"/kiosk?mode=" + (demo ? "demo" : "live")}
+            className="button"
+            href={(kiosk ? "/" : "/kiosk") + "?mode=" + mode}
           >
-            <Monitor /> Kiosk
+            <Monitor />
+            {kiosk ? "Full console" : "Compact display"}
+          </a>
+          <a className="button" href="/?mode=demo&tools=1">
+            Engineering simulation
           </a>
         </div>
-        <small className="eyebrow">WORKSPACE</small>
-        <nav>
-          {tabs.map(([name, I], i) => (
+      </>,
+    ],
+    sos: [
+      "Raise a local SOS?",
+      <>
+        <p>
+          This opens a {demo ? "simulated" : "local"} incident for {d.room}. No
+          external emergency service is contacted.
+        </p>
+        <div className="buttons">
+          <button onClick={close}>Cancel</button>
+          <button
+            className="sos"
+            disabled={disabled}
+            onClick={() => act("breathenet/sos", {}, "response")}
+          >
+            Confirm SOS
+          </button>
+        </div>
+      </>,
+    ],
+    resolve: [
+      "Confirm the room check",
+      <>
+        <p>
+          Resolve this incident only after staff have checked the room and
+          completed their response. The timeline stays in local history.
+        </p>
+        <div className="buttons">
+          <button onClick={close}>Cancel</button>
+          <button
+            className="primary"
+            disabled={disabled || !active || modal !== "resolve/" + active?.id}
+            onClick={() =>
+              act(
+                "response/incidents/" + active.id + "/resolve",
+                { checked: true },
+                "response",
+              )
+            }
+          >
+            Room checked · Resolve
+          </button>
+        </div>
+      </>,
+    ],
+    drill: [
+      "Run a simulation",
+      <>
+        <p>
+          Choose a labelled test condition. No device readings or physical
+          outputs change. Return to normal before resolving a hazard drill.
+        </p>
+        <div className="buttons">
+          {scenarios.map(([scenario, name]) => (
             <button
-              key={name}
-              aria-current={tab === i ? "page" : undefined}
-              onClick={() => go(i)}
-              aria-label={name}
+              key={scenario}
+              className={d.scenario === scenario ? "primary" : ""}
+              disabled={disabled}
+              onClick={() => act("breathenet/simulate-hazard", { scenario })}
             >
-              <I />
-              <span className="fullNav">{name}</span>
-              <span className="shortNav">
-                {["City", "Air", "Response", "Carbon", "Trust"][i]}
-              </span>
-              {i === 2 && inc && <b className="dot" />}
+              {name}
             </button>
           ))}
-        </nav>
-        <div className="sideFoot">
-          <button onClick={() => open(true)}>
-            <Sparkles />
-            TRIARCH Copilot
-          </button>
-          <a href={"/kiosk?mode=" + (demo ? "demo" : "live")}>
-            <Monitor />
-            Kiosk display
+        </div>
+        <p>
+          The outage drill switches to local rules. It leaves the actual
+          internet connection unchanged.
+        </p>
+        <button
+          disabled={disabled}
+          onClick={() => act("resilience/toggle", { offline: !d.wan_drill })}
+        >
+          <WifiOff />
+          {d.wan_drill ? "End outage drill" : "Simulate internet loss"}
+        </button>
+      </>,
+    ],
+    report: [
+      "Incident report",
+      <Report
+        key={modal}
+        id={modal.split("/")[1]}
+        revision={d.incidents.find((x) => modal.endsWith(x.id))?.status}
+      />,
+    ],
+  };
+  const dialog = dialogs[modal.split("/")[0]];
+  const source = (
+    <a
+      className={"modeLink " + (demo ? "simulation" : "")}
+      href={switchURL}
+      title={demo ? "Switch to device mode" : "Open isolated simulation"}
+    >
+      {demo ? <FlaskConical /> : <Radio />}
+      {demo ? "Simulation" : "Device mode"}
+    </a>
+  );
+  const responseProps = {
+    ...props,
+    show: (m) => show(m === "resolve" ? "resolve/" + active?.id : m),
+  };
+  return (
+    <div className={"station" + (kiosk ? " compact" : "")}>
+      <header className="mast">
+        <div className="rail">
+          <a className="wordmark" href="#ward">
+            <svg viewBox="0 0 40 38" aria-hidden="true">
+              <path fill="#55e1c4" d="M20 2 39 35H29L15 11Z" />
+              <path fill="#26b9b3" d="M12.8 15 1 35h10l7-12Z" />
+              <path fill="#c3fff0" d="m20 25-6 10h12Z" />
+            </svg>
+            TRIARCH
           </a>
-          <div className="site">
-            <span>
-              <Building2 />
-            </span>
-            <div>
-              Koramangala<small>Bengaluru · Room A</small>
-            </div>
+          {!kiosk && (
+            <nav aria-label="Main">
+              {tabs.map(([id, name, I]) => (
+                <a
+                  key={id}
+                  href={"#" + id}
+                  aria-current={id === tab ? "page" : undefined}
+                >
+                  <I />
+                  {name}
+                  {id === "response" && active && (
+                    <i aria-label="Active incident" />
+                  )}
+                </a>
+              ))}
+            </nav>
+          )}
+          <div className="tools">
+            {source}
+            <button
+              className="square"
+              aria-label="Connections and tools"
+              onClick={() => show("system")}
+            >
+              <Settings2 />
+            </button>
           </div>
         </div>
-      </aside>
-      <div className="workspace">
-        <header className="top">
-          <div className="connections">
-            <button
-              className="link"
-              title="Toggle simulated internet loss"
-              onClick={() => act("resilience/toggle", { offline: !s.offline })}
-            >
-              {s.offline ? <WifiOff /> : <Wifi />}
-              {s.offline ? "WAN loss drill" : "Local mesh"}
-            </button>
-            <span className={lost ? "red" : "green"}>● Gateway</span>
-            {d.devices.map((n, i) => (
-              <span
-                key={n.node}
-                title={n.status + " · sequence " + (n.last_seq ?? "—")}
-                className={n.status === "OFFLINE" ? "muted" : "green"}
-              >
-                ● Node {i + 1}
-              </span>
-            ))}
-            <button className="link" onClick={() => go(4)}>
-              <ShieldCheck />
-              {d.ledger.valid ? "Ledger intact" : "Check ledger"}
-            </button>
+      </header>
+      <main className="wrap">
+        {demo && liveSOS && (
+          <a className="callout emergency" href="/?mode=live#response">
+            A device SOS is active. Open device response.
+          </a>
+        )}
+        {lost && (
+          <div role="alert" className="callout emergency">
+            Gateway disconnected. All displayed readings are frozen.
+            Reconnecting…
           </div>
-          <button
-            className={"mode " + (demo ? "amber" : "")}
-            title="Switch between isolated demo and device data"
-            onClick={changeMode}
-          >
-            <FlaskConical />
-            {demo ? "Simulation" : "Device mode"}
-          </button>
-        </header>
-        <main className="content">
-          <div className="heading">
-            <div>
-              <div className="eyebrow">
-                <MapPin /> KORAMANGALA · BENGALURU
-              </div>
-              <h1>{tabs[tab][0]}</h1>
-            </div>
-            <div className="actions">
-              {demo && (
-                <button aria-expanded={drill} onClick={() => show(!drill)}>
-                  <Play />
-                  Run drill
-                </button>
-              )}
-              <button className="danger" onClick={props.sos}>
-                <Siren />
-                Raise SOS
-              </button>
-            </div>
+        )}
+        {demo && (
+          <div className="callout">
+            Simulation · Generated test readings and isolated records
+            {d.wan_drill ? " · Internet outage drill active" : ""}
+            <a href={switchURL}>Return to devices</a>
           </div>
-          {demo && liveAlarm && (
-            <button className="danger" onClick={changeMode}>
-              Device SOS active · Open device mode
-            </button>
-          )}
-          {props.error && (
-            <div role="alert" className="banner">
-              <TriangleAlert />
-              {props.error}
-              <button onClick={() => err("")} aria-label="Dismiss">
-                <X />
-              </button>
+        )}
+        {!modal && notice}
+        {kiosk ? (
+          <>
+            <div className="lineup">
+              <h2>
+                {d.room} · {active ? active.status : labels[d.hazard]}
+              </h2>
+              {actions}
             </div>
-          )}
-          {notice && (
-            <div role="status" className="notice">
-              {notice}
-            </div>
-          )}
-          {drill && demo && (
-            <Panel
-              title="Simulate room conditions"
-              action={
+            {active ? (
+              <>
+                <span>
+                  {reasons[active.category]} · <Timer d={d} inc={active} />
+                </span>
                 <button
-                  className="icon"
-                  onClick={() => show(false)}
-                  aria-label="Close drills"
-                >
-                  <X />
-                </button>
-              }
-            >
-              <div className="actions">
-                {scenarios.map(([scenario, name]) => (
-                  <button
-                    disabled={busy}
-                    className={s.scenario === scenario ? "selected" : ""}
-                    key={scenario}
-                    onClick={() =>
-                      act("breathenet/simulate-hazard", { scenario })
-                    }
-                  >
-                    {name}
-                  </button>
-                ))}
-                <button
+                  disabled={disabled}
                   onClick={() =>
-                    act("resilience/toggle", { offline: !s.offline })
+                    active.status === "open"
+                      ? act(
+                          "response/incidents/" + active.id + "/acknowledge",
+                          {},
+                        )
+                      : show("resolve/" + active.id)
                   }
                 >
-                  {s.offline ? "End WAN drill" : "Simulate WAN loss"}
+                  {active.status === "open"
+                    ? "Acknowledge"
+                    : "Check and resolve"}
                 </button>
+              </>
+            ) : (
+              <div className="lineup">
+                <span>
+                  {fmt(d.nodes[A].values.temp_c, " °C")} ·{" "}
+                  {fmt(d.nodes[A].values.rh_pct, "% RH")}
+                </span>
+                <button onClick={() => show("sensors")}>Sensors</button>
               </div>
-              <p>
-                All drill readings, badges, credits and dispatches stay in the
-                simulation. Return to Normal, then use the warden badge in
-                Emergency response to acknowledge and reset.
-              </p>
-            </Panel>
-          )}
-          {inc && (
-            <div className="banner">
-              <Siren />
-              <strong>
-                {inc.capsule.patient_name} ·{" "}
-                {inc.ack_at ? "Acknowledged" : "Open SOS"}
-              </strong>
-              <button onClick={() => go(2)}>View response</button>
+            )}
+            <a href={"/?mode=" + mode + "#response"}>Open response history</a>
+          </>
+        ) : (
+          <>
+            <div className="pageTitle">
+              <div>
+                <div className="overline">Hospital operations</div>
+                <h1>{tabs.find((x) => x[0] === tab)[1]}</h1>
+              </div>
+              {actions}
             </div>
-          )}
-          <View key={String(demo)} {...props} />
-          <footer className="disclaimer">
-            {demo
-              ? "Simulation · Generated readings"
-              : "Device mode · Prototype"}{" "}
-            · Response resources are sample data. No external dispatch or
-            certified offsets.
-          </footer>
-        </main>
-      </div>
-      <button
-        className="float"
-        onClick={() => open(true)}
-        aria-label="Ask TRIARCH Copilot"
-      >
-        <Sparkles />
-        Copilot
-      </button>
-      {drawer && <Copilot {...props} close={() => open(false)} busy={busy} />}
-      {dialog}
+            {active && tab !== "response" && (
+              <button
+                className="callout emergency"
+                onClick={() => go("response")}
+              >
+                <BellRing />
+                {d.room} · {reasons[active.category]} · {active.status}
+                <ChevronRight />
+              </button>
+            )}
+            {tab === "ward" ? (
+              <Ward {...props} />
+            ) : tab === "response" ? (
+              <ResponsePage {...responseProps} />
+            ) : (
+              <Energy {...props} />
+            )}
+            <footer>
+              <button className="textBtn" onClick={() => show("system")}>
+                <span className={"dotStatus " + (lost ? "down" : "")} />
+                {lost ? "Gateway unavailable" : "Local gateway connected"}
+              </button>
+              <span>
+                Prototype · No external dispatch or clinical monitoring
+              </span>
+            </footer>
+          </>
+        )}
+      </main>
+      {dialog && (
+        <Modal title={dialog[0]} close={close}>
+          {notice}
+          {dialog[1]}
+        </Modal>
+      )}
     </div>
   );
+}
+export default function App() {
+  if (demo && params.get("tools") === "1")
+    return (
+      <Suspense fallback={<p>Opening engineering tools…</p>}>
+        <a className="backConsole" href="/?mode=demo">
+          Return to hospital console · Engineering simulation
+        </a>
+        <Engineering />
+      </Suspense>
+    );
+  return <Console />;
 }
