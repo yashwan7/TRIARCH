@@ -1,5 +1,6 @@
 """Public hospital console projection. No legacy resource fixtures or personal fields."""
 
+import math
 import time
 
 from . import incident_archive
@@ -45,29 +46,79 @@ def reading(state, node, now):
     return {"status": status, "ts": sample["ts"], "values": values}
 
 
+def _finite_number(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _valid_interval_clause(prefix=""):
+    col = lambda name: f"{prefix}{name}"
+    return (
+        f"{col('ts')} IS NOT NULL AND {col('seconds')} IS NOT NULL AND {col('wh')} IS NOT NULL "
+        f"AND {col('seconds')} > 0 AND {col('seconds')} <= 15 AND {col('wh')} >= 0 "
+        f"AND abs({col('ts')}) < 1e308 AND abs({col('seconds')}) < 1e308 AND abs({col('wh')}) < 1e308"
+    )
+
+
 def energy(db, state, now):
     meter = state.get("meter") or {}
-    current = bool(meter.get("verified_dc") and fresh(state, meter, now))
+    power_w = meter.get("power_w")
+    meter_ts = meter.get("ts")
+    current = (
+        bool(meter.get("verified_dc"))
+        and _finite_number(power_w)
+        and power_w >= 0
+        and _finite_number(meter_ts)
+        and fresh(state, meter, now)
+    )
+    valid_total = _valid_interval_clause()
     totals = dict(
         db.execute(
-            "SELECT sum(wh) wh, sum(seconds) seconds FROM dc_intervals"
+            f"SELECT sum(CASE WHEN {valid_total} THEN wh END) wh, "
+            f"sum(CASE WHEN {valid_total} THEN seconds END) seconds FROM dc_intervals"
         ).fetchone()
     )
+    valid_d = _valid_interval_clause("d.")
     runs = rows(
         db,
-        """SELECT r.id,r.mode,r.start,r.stop,sum(d.wh) wh,sum(d.seconds) seconds,
-        min(d.ts-d.seconds) first_sample,max(d.ts) last_sample,3600.0*sum(d.wh)/nullif(sum(d.seconds),0) mean_w
-        FROM runs r LEFT JOIN dc_intervals d ON d.run_id=r.id GROUP BY r.id ORDER BY r.id DESC LIMIT 20""",
+        f"""SELECT r.id, r.mode, r.start, r.stop,
+            sum(CASE WHEN d.id IS NOT NULL AND {valid_d} THEN d.wh END) wh,
+            sum(CASE WHEN d.id IS NOT NULL AND {valid_d} THEN d.seconds END) seconds,
+            min(CASE WHEN d.id IS NOT NULL AND {valid_d} THEN d.ts - d.seconds END) first_sample,
+            max(CASE WHEN d.id IS NOT NULL AND {valid_d} THEN d.ts END) last_sample,
+            3600.0 * sum(CASE WHEN d.id IS NOT NULL AND {valid_d} THEN d.wh END)
+                / nullif(sum(CASE WHEN d.id IS NOT NULL AND {valid_d} THEN d.seconds END), 0) mean_w,
+            sum(CASE WHEN d.id IS NOT NULL AND NOT ({valid_d}) THEN 1 ELSE 0 END) invalid_intervals
+        FROM (SELECT id, mode, start, stop FROM runs ORDER BY id DESC LIMIT 20) r
+        LEFT JOIN dc_intervals d ON d.run_id = r.id
+        GROUP BY r.id
+        ORDER BY r.id DESC""",
     )
-    clock = state.get("sim_time", now) if state["source"] == "simulated" else now
+    clock = state.get("sim_time", now) if state.get("source") == "simulated" else now
     for r in runs:
-        end = r["stop"] if r["stop"] is not None else clock
-        elapsed = end - r["start"]
-        r["elapsed_s"] = elapsed if elapsed >= 0 else None
         first, last = r.pop("first_sample"), r.pop("last_sample")
+        invalid_intervals = bool(r.pop("invalid_intervals"))
+        if invalid_intervals:
+            r["wh"] = None
+            r["seconds"] = None
+            r["mean_w"] = None
+        end = r["stop"] if r["stop"] is not None else clock
+        if not (_finite_number(r["start"]) and r["start"] >= 0 and _finite_number(end)):
+            r["elapsed_s"] = None
+            r["coverage_fraction"] = None
+            continue
+        elapsed = float(end) - float(r["start"])
+        r["elapsed_s"] = elapsed if elapsed >= 0 else None
         valid = (
-            elapsed > 0
-            and first is not None
+            not invalid_intervals
+            and elapsed > 0
+            and _finite_number(first)
+            and _finite_number(last)
+            and _finite_number(r["seconds"])
+            and _finite_number(r["mean_w"])
             and first >= r["start"] - 1e-6
             and last <= end
             and 0 < r["seconds"] <= elapsed + 1e-6
@@ -83,15 +134,18 @@ def energy(db, state, now):
         comparison.update(baseline_id=base["id"], optimized_id=trial["id"])
         if all(r["stop"] is not None for r in pair):
             comparison["status"] = "insufficient_data"
-            if base["stop"] <= trial["start"] and all(
-                r["coverage_fraction"] is not None for r in pair
+            if (
+                _finite_number(base["stop"])
+                and _finite_number(trial["start"])
+                and base["stop"] <= trial["start"]
+                and all(r["coverage_fraction"] is not None for r in pair)
             ):
                 comparison["status"] = "available"
-                delta = (base["mean_w"] - trial["mean_w"]) * trial["seconds"] / 3600
+                delta = (base["mean_w"] - trial["mean_w"]) * trial["seconds"] / 3600.0
     return dict(
         **totals,
-        power_w=meter["power_w"] if current else None,
-        meter_ts=meter.get("ts"),
+        power_w=float(power_w) if current else None,
+        meter_ts=float(meter_ts) if _finite_number(meter_ts) else None,
         runs=runs,
         comparison=comparison,
         comparison_wh=delta,
