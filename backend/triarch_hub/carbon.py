@@ -20,14 +20,14 @@ def baseline(db):
 
 
 def receipt(db, kind, amount, party, status):
-    tx = dict(
-        ts=time.time(),
-        tx_type=kind,
-        credits_amount=float(amount),
-        inr_value=float(amount * PRICE),
-        counterparty=party,
-        status=status,
-    )
+    tx = {
+        "ts": time.time(),
+        "tx_type": kind,
+        "credits_amount": float(amount),
+        "inr_value": float(amount * PRICE),
+        "counterparty": party,
+        "status": status,
+    }
     digest = append(db, "credit", tx)
     db.execute(
         "INSERT INTO carbon_credits_ledger(ts,tx_type,credits_amount,inr_value,counterparty,status,record_hash) VALUES(?,?,?,?,?,?,?)",
@@ -49,28 +49,36 @@ def measure(db, s, p, ts):
         s.pop("meter", None)
         return
     watts = p["voltage_v"] * p["current_a"]
-    s["meter"] = dict(
-        ts=ts,
-        power_w=watts,
-        verified_dc=True,
-        score=s["score"],
-        mitigating=bool(
+    s["meter"] = {
+        "ts": ts,
+        "power_w": watts,
+        "verified_dc": True,
+        "score": s["score"],
+        "mitigating": bool(
             p.get("fan_actual")
             or s["nodes"].get("node_breathe_1", {}).get("servo_actual")
         ),
-    )
-    if not previous or not previous.get("verified_dc") or not 0 < ts - previous["ts"] <= 15:
+    }
+    if (
+        not previous
+        or not previous.get("verified_dc")
+        or not 0 < ts - previous["ts"] <= 15
+    ):
         return
     dt = ts - previous["ts"]
-    run = db.execute("SELECT id,mode FROM runs WHERE stop IS NULL").fetchone()
-    # Separate validated intervals from legacy AC estimates. Never backfill missing time.
-    if not run or previous["ts"] >= db.execute("SELECT start FROM runs WHERE id=?", (run[0],)).fetchone()[0] or s["source"] == "simulated":
-        db.execute("INSERT INTO dc_intervals(ts,run_id,seconds,wh) VALUES(?,?,?,?)",
-                   (ts, run[0] if run else None, dt, watts * dt / 3600))
+    # Assign evidence only when the sample pair fits the active period.
+    run = db.execute("SELECT id,mode,start FROM runs WHERE stop IS NULL").fetchone()
+    if run and previous["ts"] < run["start"]:
+        run = None
+    db.execute(
+        "INSERT INTO dc_intervals(ts,run_id,seconds,wh) VALUES(?,?,?,?)",
+        (ts, run["id"] if run else None, dt, watts * dt / 3600),
+    )
     ref = baseline(db)
     saved = (
         0
-        if (run and run["mode"] == "baseline") or (ref is None and s["source"] != "simulated")
+        if (run and run["mode"] == "baseline")
+        or (ref is None and s["source"] != "simulated")
         else max(0, (BASE if ref is None else ref) - watts) * dt / 3600000
     )
     kg = saved * FACTOR
@@ -82,7 +90,10 @@ def measure(db, s, p, ts):
     )
     hours = (
         dt * OCCUPANTS / 3600
-        if improving and previous["mitigating"] and s["cmd"]["auto_mode"]
+        if s["source"] == "simulated"
+        and improving
+        and previous["mitigating"]
+        and s["cmd"]["auto_mode"]
         else 0
     )
     db.execute(
@@ -117,11 +128,13 @@ def summary(db, s):
     return dict(
         **totals,
         power_w=watts,
-        baseline_power_w=BASE if ref is None else ref,
-        baseline_source="configured" if ref is None else "measured run",
+        baseline_power_w=BASE if ref is None and s["source"] == "simulated" else ref,
+        baseline_source=("configured" if s["source"] == "simulated" else "unavailable")
+        if ref is None
+        else "measured run",
         factor=FACTOR,
         factor_id="elec_in_grid_2024",
-        occupants=OCCUPANTS,
+        occupants=OCCUPANTS if s["source"] == "simulated" else None,
     )
 
 
@@ -133,19 +146,19 @@ def wallet(db):
     )
     user, fund = totals.get("MINT", 0), totals.get("NGO_SPLIT", 0)
     available = max(0, user - totals.get("SELL", 0) - totals.get("RETIRE", 0))
-    return dict(
-        total_credits=user + fund,
-        user_70_pct=user,
-        resilience_30_pct=fund,
-        available=available,
-        inr_value=available * PRICE,
-        credits_per_kg=RATE,
-        price=PRICE,
-        transactions=rows(
+    return {
+        "total_credits": user + fund,
+        "user_70_pct": user,
+        "resilience_30_pct": fund,
+        "available": available,
+        "inr_value": available * PRICE,
+        "credits_per_kg": RATE,
+        "price": PRICE,
+        "transactions": rows(
             db,
             "SELECT * FROM carbon_credits_ledger WHERE tx_type IN ('SELL','RETIRE') ORDER BY id DESC LIMIT 40",
         ),
-    )
+    }
 
 
 def transact(db, credits, buyer, action):

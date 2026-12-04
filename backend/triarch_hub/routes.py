@@ -13,8 +13,8 @@ from backend.merge_engine.engine import merge_engine
 from backend.merge_engine.models import CaseCapsule
 from backend.merge_engine.prompt_engine import calculate_clinical_metrics
 
-from . import station, carbon, copilot, incident_archive, incidents
-from .breathenet_engine import CRITICAL, N1, N2, evaluate, public_room
+from . import carbon, copilot, incident_archive, incidents, station
+from .breathenet_engine import CRITICAL, N1, N2, evaluate, fresh, public_room
 from .database import append, rows, session, verify
 from .security import canonical_json, compute_hmac
 
@@ -139,7 +139,7 @@ def devices(db, demo):
     result = []
     for node in (N1, N2):
         row = found.get(
-            node, dict(node=node, last_seq=None, last_seen=None, sig_failures=0)
+            node, {"node": node, "last_seq": None, "last_seen": None, "sig_failures": 0}
         )
         row["status"] = (
             "SIMULATED"
@@ -191,7 +191,7 @@ def accept(db, s, packet):
             0
         ]
     ):
-        append(db, "replay", dict(node=node, seq=seq))
+        append(db, "replay", {"node": node, "seq": seq})
         return 409, "Sequence already processed"
     try:
         data = (
@@ -201,7 +201,13 @@ def accept(db, s, packet):
         )
     except ValidationError as e:
         return 422, str(e)
-    if node == N2 and not ("sound_rms" in data or data.get("sos") or any(k in p for k in ("mq3","motion","obstacle","distance_cm","water_detected","water_raw","soil_pct","soil_raw","mq7_raw","current_a","fan_actual","lat","lng")) or data.get("ready") is False):
+    signals = set(station.FIELDS[N2]) - {"sos"} | {"mq3", "current_a", "lat", "lng"}
+    if (
+        node == N2
+        and data["ready"]
+        and not data.get("sos")
+        and not signals.intersection(data)
+    ):
         return 422, "Send a reading, SOS or explicit unready status"
     if node == N2 and ("lat" in data) != ("lng" in data):
         return 422, "Send coordinates together"
@@ -224,11 +230,11 @@ def accept(db, s, packet):
         try:
             incidents.scan(db, s, data["uid"])
         except HTTPException as exc:
-            append(db, "badge_declined", dict(reason=exc.detail))
+            append(db, "badge_declined", {"reason": exc.detail})
     if node == N2:
         carbon.measure(db, s, data, ts)
     if old != s["hazard_state"]:
-        append(db, "room_" + s["hazard_state"].lower(), dict(score=s["score"]))
+        append(db, "room_" + s["hazard_state"].lower(), {"score": s["score"]})
     db.execute(
         "INSERT INTO breathenet_telemetry VALUES(NULL,?,?,?,?,?,?)",
         (
@@ -317,13 +323,13 @@ async def ingest(packet: Packet):
     if code != 201:
         raise HTTPException(code, msg)
     await notify(False, old, prev)
-    return dict(
-        status=msg,
-        cmd=result["cmd"],
-        score=result["score"],
-        hazard_state=result["hazard_state"],
-        alarm=bool(s["incident"]),
-    )
+    return {
+        "status": msg,
+        "cmd": result["cmd"],
+        "score": result["score"],
+        "hazard_state": result["hazard_state"],
+        "alarm": bool(s["incident"]),
+    }
 
 
 def accept_batch(db, s, packets):
@@ -338,9 +344,9 @@ def accept_batch(db, s, packets):
     while any(streams.values()):
         p = min((v for v in streams.values() if v), key=lambda v: v[-1].ts).pop()
         code, msg = accept(db, s, p)
-        results.append(dict(node=p.node, seq=p.seq, status=code, detail=msg))
+        results.append({"node": p.node, "seq": p.seq, "status": code, "detail": msg})
     count = sum(r["status"] == 201 for r in results)
-    append(db, "batch_sync", dict(accepted=count, rejected=len(results) - count))
+    append(db, "batch_sync", {"accepted": count, "rejected": len(results) - count})
     return count, results
 
 
@@ -353,17 +359,17 @@ async def batch(
         old, prev = s["hazard_state"], deepcopy(s["incident"])
         count, results = accept_batch(db, s, packets)
     await notify(False, old, prev)
-    return dict(
-        accepted=count,
-        rejected=len(results) - count,
-        results=results,
-        cmd=public_room(s)["cmd"],
-    )
+    return {
+        "accepted": count,
+        "rejected": len(results) - count,
+        "results": results,
+        "cmd": public_room(s)["cmd"],
+    }
 
 
 @router.get("/devices")
 def nodes(demo: bool = False):
-    with session(demo, False) as (db, s):
+    with session(demo, False) as (db, _s):
         return devices(db, demo)
 
 
@@ -376,6 +382,10 @@ def status(demo: bool = False):
 @router.post("/breathenet/control")
 async def control(body: Control, demo: bool = False):
     with session(demo) as (db, s):
+        if not demo:
+            raise HTTPException(
+                409, "Physical control is held pending bench validation."
+            )
         if public_room(s)["cmd"]["hold"] and not body.auto_mode:
             raise HTTPException(
                 409, "Control held while readings are incomplete, stale or under alarm."
@@ -389,7 +399,21 @@ async def control(body: Control, demo: bool = False):
 @router.post("/breathenet/calibrate")
 def calibrate(demo: bool = False):
     with session(demo) as (db, s):
-        if public_room(s)["hazard_state"] != "OPTIMAL" or s["incident"]:
+        a, b = (s["nodes"].get(n) for n in (N1, N2))
+        stable_pair = (
+            a
+            and b
+            and all(n.get("ready", True) and fresh(s, n) for n in (a, b))
+            and abs(a["ts"] - b["ts"]) <= 15
+            and a.get("flame") is False
+            and all(k in a for k in ("temp_c", "rh_pct", "mq135"))
+            and "sound_rms" in b
+        )
+        if (
+            not stable_pair
+            or public_room(s)["hazard_state"] not in ("PARTIAL", "OPTIMAL")
+            or s["incident"]
+        ):
             raise HTTPException(
                 409,
                 "Use a stable normal room with both nodes reporting and no open alarm.",
@@ -445,8 +469,10 @@ def simulate(db, s, scenario, cycles, buffer=None):
             "mq3_base": 125,
             "sound_rms": 44,
             "sound_rms_base": 40,
-            "current_a": 0.08 if cmd["fan_relay"] else 0,
-            "voltage_v": 12, "dc": True, "meter_ok": True,
+            "current_a": 0.8 if cmd["fan_relay"] else 0,
+            "voltage_v": 12,
+            "dc": True,
+            "meter_ok": True,
             "fan_actual": bool(cmd["fan_relay"]),
         }
         for n, p in [(N1, air), (N2, load)]:
@@ -479,7 +505,7 @@ async def reconnect():
         simulate(db, s, s.get("scenario", "NORMAL"), 4, pending)
         accepted, results = accept_batch(db, s, list(reversed(pending)) + [pending[0]])
     await notify(True, old, prev)
-    return dict(accepted=accepted, rejected=len(results) - accepted)
+    return {"accepted": accepted, "rejected": len(results) - accepted}
 
 
 @router.post("/demo/tick")
@@ -509,7 +535,7 @@ def summary(demo: bool = False):
 
 @router.get("/carbon/wallet")
 def wallet(demo: bool = False):
-    with session(demo, False) as (db, s):
+    with session(demo, False) as (db, _s):
         return carbon.wallet(db)
 
 
@@ -521,13 +547,17 @@ def sale(body: Sale, demo: bool = False):
         return carbon.transact(db, body.credits, body.buyer, body.action)
 
 
+def trial_time(s):
+    return s.get("sim_time", time.time()) if s["source"] == "simulated" else time.time()
+
+
 @router.post("/runs/start")
 def start(body: Run, demo: bool = False):
     with session(demo) as (db, s):
         if db.execute("SELECT 1 FROM runs WHERE stop IS NULL").fetchone():
             raise HTTPException(409, "Stop the open run first.")
         s.pop("meter", None)
-        db.execute("INSERT INTO runs VALUES(NULL,?,?,NULL)", (body.mode, time.time()))
+        db.execute("INSERT INTO runs VALUES(NULL,?,?,NULL)", (body.mode, trial_time(s)))
         append(db, "run_started", body.model_dump())
         return carbon.compare(db)[0]
 
@@ -536,7 +566,7 @@ def start(body: Run, demo: bool = False):
 def stop(demo: bool = False):
     with session(demo) as (db, s):
         if not db.execute(
-            "UPDATE runs SET stop=? WHERE stop IS NULL", (time.time(),)
+            "UPDATE runs SET stop=? WHERE stop IS NULL", (trial_time(s),)
         ).rowcount:
             raise HTTPException(409, "No open run.")
         s.pop("meter", None)
@@ -546,7 +576,7 @@ def stop(demo: bool = False):
 
 @router.get("/runs/compare")
 def compare(demo: bool = False):
-    with session(demo, False) as (db, s):
+    with session(demo, False) as (db, _s):
         return carbon.compare(db)
 
 
@@ -558,7 +588,7 @@ def check(demo: bool = False):
 
 @router.get("/ledger/records")
 def records(demo: bool = False):
-    with session(demo, False) as (db, s):
+    with session(demo, False) as (db, _s):
         return rows(
             db,
             "SELECT id,node,seq,ts,kind,sig_ok,prev_hash,record_hash FROM readings ORDER BY id DESC LIMIT 60",
@@ -662,10 +692,14 @@ async def transition(incident_id, demo, resolve):
     with session(demo) as (db, s):
         inc = s.get("incident")
         if not inc or inc["capsule"]["patient_id"] != incident_id:
-            raise HTTPException(409, "This incident is no longer active. Refresh the room.")
+            raise HTTPException(
+                409, "This incident is no longer active. Refresh the room."
+            )
         before = deepcopy(inc)
         incidents.respond(db, s, resolve, "local console")
-        row = db.execute("SELECT * FROM response_incidents WHERE id=?", (incident_id,)).fetchone()
+        row = db.execute(
+            "SELECT * FROM response_incidents WHERE id=?", (incident_id,)
+        ).fetchone()
         result = incident_archive.summarize(row)
     await notify(demo, s["hazard_state"], before)
     return result
@@ -695,35 +729,35 @@ def overview(demo: bool = False):
         for patient in patients:
             metrics = calculate_clinical_metrics(patient)
             queue.append(
-                dict(
-                    id=patient.patient_id,
-                    name=patient.patient_name,
-                    priority=metrics["priority_score"],
-                    hours=patient.time_to_help,
-                    color=patient.triage_color,
-                )
+                {
+                    "id": patient.patient_id,
+                    "name": patient.patient_name,
+                    "priority": metrics["priority_score"],
+                    "hours": patient.time_to_help,
+                    "color": patient.triage_color,
+                }
             )
-        return dict(
-            room=room,
-            devices=devices(db, demo),
-            carbon=carbon.summary(db, s),
-            wallet=carbon.wallet(db),
-            runs=carbon.compare(db),
-            ledger=audit(db, s),
-            events=rows(
+        return {
+            "room": room,
+            "devices": devices(db, demo),
+            "carbon": carbon.summary(db, s),
+            "wallet": carbon.wallet(db),
+            "runs": carbon.compare(db),
+            "ledger": audit(db, s),
+            "events": rows(
                 db,
                 "SELECT id,ts,kind,node,record_hash,CASE WHEN kind='batch_sync' THEN payload_json END AS detail FROM readings WHERE kind NOT IN ('sample','credit') ORDER BY id DESC LIMIT 20",
             ),
-            history=rows(
+            "history": rows(
                 db,
                 "SELECT ts,score FROM breathenet_telemetry WHERE node=? ORDER BY id DESC LIMIT 30",
                 (N2,),
             )[::-1],
-            dispatch=incidents.coordinator(demo).get_state(),
-            blood=get_blood_bank_state(),
-            capacity=hospital_capacity_state,
-            queue=sorted(queue, key=lambda x: -x["priority"]),
-        )
+            "dispatch": incidents.coordinator(demo).get_state(),
+            "blood": get_blood_bank_state(),
+            "capacity": hospital_capacity_state,
+            "queue": sorted(queue, key=lambda x: -x["priority"]),
+        }
 
 
 def room_evaluation(capsule):
@@ -735,16 +769,24 @@ def room_evaluation(capsule):
         if hours >= 24
         else "TACTICAL_STANDARD"
     )
-    return dict(
-        patient_id=capsule.patient_id,
-        clinical_summary="Building SOS. Patient condition is unknown.",
-        red_flag_triggers=capsule.red_flags,
-        protocol_mode=mode,
-        evaluation_source="deterministic_local",
-        triage_level="IMMEDIATE_RED",
-        priority_score=calculate_clinical_metrics(capsule)["priority_score"],
-        action_steps=[
+    return {
+        "patient_id": capsule.patient_id,
+        "clinical_summary": "Building SOS. Patient condition is unknown.",
+        "red_flag_triggers": capsule.red_flags,
+        "protocol_mode": mode,
+        "evaluation_source": "deterministic_local",
+        "triage_level": "IMMEDIATE_RED",
+        "priority_score": calculate_clinical_metrics(capsule)["priority_score"],
+        "action_steps": [
             "Follow the site emergency plan and call local emergency services from safety.",
             "Confirm location, people affected and resource availability with a responder.",
         ],
-    )
+    }
+
+
+@router.get("/continuity")
+def continuity_status(response: Response):
+    from .continuity import status
+
+    response.headers["Cache-Control"] = "no-store"
+    return status()

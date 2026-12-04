@@ -100,7 +100,7 @@ W098,HOLD,B,"Relay module, type pending",JD-VCC / jumper,See endpoint,Hold as su
 W099,HOLD,B,"Relay module, type pending",COM,See endpoint,ACS712 IP-,VF 12 V DC,VF return,Contact,Dry contact input in separate fused DC loop.
 W100,HOLD,B,"Relay module, type pending",NO,See endpoint,Fan plus,VF 12 V DC,VF return,Contact,Normally open. Verify DC motor startup rating and contact suppression.
 W101,HOLD,B,"Relay module, type pending",NC contact,See endpoint,Open,Open,None,Unused,Insulate unused terminal.
-W102,HOLD,B,Fan loop,Supply +,See endpoint,Fuse then disconnect then ACS712 IP+,VF 12 V DC,VF return,Load,"12 V DC, fan label 80 mA. Check inrush, polarity, protection and connector ratings."
+W102,HOLD,B,Fan loop,Supply +,See endpoint,Fuse then disconnect then ACS712 IP+,VF 12 V DC,VF return,Load,"12 V DC, owner reports 12 V, 0.8 A. Verify label, inrush, polarity, protection and connector ratings."
 W103,HOLD,B,Fan loop,ACS712 IP-,See endpoint,Relay COM,VF 12 V DC,VF return,Load,Only fan current crosses the sensor. Check terminal direction.
 W104,HOLD,B,Fan loop,Fan +,See endpoint,Relay NO,VF 12 V DC,VF return,Load,Select suppression from actual motor type.
 W105,HOLD,B,Fan loop,Fan minus,See endpoint,VF return,VF 12 V DC,VF return,Load,Return directly to load supply. Keep this loop separate under the isolated contact design.

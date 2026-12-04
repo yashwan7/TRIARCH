@@ -5,11 +5,11 @@ import time
 
 N1, N2 = "node_breathe_1", "node_breathe_2"
 CRITICAL = {"CRITICAL_FIRE", "CRITICAL_GAS"}
-ANCHOR = dict(
-    lat=float(os.getenv("BUILDING_LAT", "12.9352")),
-    lng=float(os.getenv("BUILDING_LNG", "77.6244")),
-    gps_fix="CACHED_ANCHOR",
-)
+ANCHOR = {
+    "lat": float(os.getenv("BUILDING_LAT", "12.9352")),
+    "lng": float(os.getenv("BUILDING_LNG", "77.6244")),
+    "gps_fix": "CACHED_ANCHOR",
+}
 
 
 def score_room(p, base):
@@ -22,12 +22,12 @@ def score_room(p, base):
         max(0, abs((25 if t is None else t) - 25) - 4) * 1.5
         + max(0, (h or 0) - 70) * 0.4
     )
-    penalties = dict(
-        air=min(45, air * 45 / 400),
-        voc=min(25, voc * 25 / 350),
-        thermal=min(15, thermal),
-        sound=min(15, sound / 20),
-    )
+    penalties = {
+        "air": min(45, air * 45 / 400),
+        "voc": min(25, voc * 25 / 350),
+        "thermal": min(15, thermal),
+        "sound": min(15, sound / 20),
+    }
     score = max(0, 100 - sum(penalties.values()))
     if p.get("flame"):
         score, hazard = min(10, score), "CRITICAL_FIRE"
@@ -61,7 +61,8 @@ def evaluate(s, node, p, ts):
         and data.get("temp_c") is not None
         and data.get("rh_pct") is not None
         and data.get("flame") is not None
-        and "sound_rms" in calibrated and "mq135" in calibrated
+        and "sound_rms" in calibrated
+        and "mq135" in calibrated
     )
     if not ready and hazard not in CRITICAL:
         score, hazard = (
@@ -78,7 +79,9 @@ def evaluate(s, node, p, ts):
     )
     cmd = s["cmd"]
     # Two samples from the implicated sensor, not the other node echoing its old value.
-    voc_spike = calibrated.get("mq3", 0) - s["base"].get("mq3", data.get("mq3_base", 0)) > 500
+    voc_spike = (
+        calibrated.get("mq3", 0) - s["base"].get("mq3", data.get("mq3_base", 0)) > 500
+    )
     cause = (
         N1
         if hazard == "CRITICAL_FIRE" or (not voc_spike and penalties["air"] >= 45)

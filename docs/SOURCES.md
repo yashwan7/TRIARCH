@@ -8,3 +8,5 @@
 ## Map rebuild
 
 The checked-in JSON is sufficient at runtime. For a refresh, install the optional Python package `mapbox-vector-tile`. Obtain the public URL template from [OpenFreeMap TileJSON](https://tiles.openfreemap.org/planet). The original extract used version `20261122_124456_pt`. Download decompressed vector tiles at zoom 13 for x 5861–5863 and y 3798–3800. Save the nine files under `.triarch/map` as `x-y.pbf`, then run `python scripts/pack_map.py` and rebuild the dashboard. Outside the extract a local grid remains. Straight connector lines on the map indicate proximity only.
+
+[ResiLink Grid](https://github.com/yashwan7/resilink-grid) is a design reference for local decisions, evidence and staff coordination. TRIARCH’s current workflow covers a room incident and facilities measurements. The ResiLink patient and doctor applications are separate projects.
