@@ -695,8 +695,9 @@ function Energy({ d, act, disabled }) {
                 </button>
               </div>
               <p>
-                Simulation uses 12 V and 0.08 A when on, and zero current when
-                off. Wait for the next sample after each change.
+                Simulation uses the owner-reported 12 V and 0.8 A nominal fan
+                rating when on, and zero current when off. Wait for the next
+                sample after each change.
               </p>
             </details>
           )}

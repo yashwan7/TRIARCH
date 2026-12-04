@@ -1,6 +1,6 @@
 # Recomputing the fan comparison
 
-Device mode accepts a ready Node B sample with explicit DC, meter_ok, positive voltage and nonnegative current. These flags are a declaration by the sender. Validate the meter and voltage source independently before enabling them. The fan's 12 V and 0.08 A label implies a nominal 0.96 W. At this current the sensor's resolution and zero drift matter. The physical measurement path remains on hold.
+Device mode accepts a ready Node B sample with explicit DC, meter_ok, positive voltage and nonnegative current. These flags are a declaration by the sender. Validate the meter and voltage source independently before enabling them. The owner reports a 12 V, 0.8 A fan, equivalent to 9.6 W at its nominal rating. Confirm the physical label and current sensor range. Do not substitute this rating for a measured value. The physical measurement path remains on hold.
 
 Each accepted pair of consecutive valid samples contributes the **later** power × elapsed seconds / 3600 Wh. A duplicate, missing pair, invalid meter or gap over 15 seconds earns no interval across that gap. Zero current is valid. The first reading establishes a starting point. Starting or stopping a period resets the interval anchor. A delayed pair before the active start can contribute to the overall measured total only. Late arrivals after closure cannot rewrite a closed trial. Measured totals span retained history.
 

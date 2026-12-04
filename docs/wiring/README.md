@@ -229,7 +229,7 @@ These are provisional capacity targets for separate, enclosed low-voltage suppli
 | ESP A and ESP B | Two USB 5 V ports, allow 1 A each | One Micro-USB cable per carrier. A dual USB source must sustain both ports together. Do not tie either USB positive to an auxiliary rail. |
 | Accessories | Regulated 5.0 V / 2 A planning target for a shared bench supply | Split into protected A and B branches. A-GND and B-GND meet at this supply negative if shared. Keep separate return wires. Verify the MQ heater rail under load. Use rated 3.3 V regulators for logic where needed. |
 | SG90 | Separate adjustable regulated output set to 4.8 V, 2 A available as an initial target | Confirm actual servo variant and stall draw. Feed V+ through protection and a disconnect. Return to A-GND. Never use a GPIO or ESP regulator for motor power. |
-| Fan only | Regulated 12 V DC / 1 A planning target | 12 V stays in the fused fan loop. Nameplate is 0.08 A, or 0.96 W. Verify connector polarity, startup, DC contact rating and suppression. |
+| Fan only | Regulated 12 V DC supply sized after verifying fan startup current | 12 V stays in the fused fan loop. Owner reports 0.8 A, or 9.6 W nominal. Verify label, startup, DC contact rating and suppression. |
 | TFT | No adapter assigned yet | Confirm VCC and LED requirements before choosing a source. Include panel current in the source budget. Do not bridge J1. |
 
 **Before power**  
@@ -246,7 +246,7 @@ Values below distinguish manufacturer conditions from design allowances. No tota
 | Each ESP carrier | Dedicated USB 5 V. Reserve a 1 A capable port per unloaded dev board as a planning allowance. | Check actual board rating, Wi-Fi peaks, cable drop and regulator thermal headroom. Accessory power is separate. |
 | MQ heater modules | A matching Winsen MQ135 specifies a 5.0 ±0.1 V heater up to 0.95 W, about 190 mA at nominal voltage. MQ7 is disconnected. | Budget breakout electronics and startup separately. Verify voltage at the heater under load. |
 | A logic and motion | Sum DHT, flame, light, OLED peak brightness, RFID field, indicator, buzzer and driver peaks. Add servo stall to its own branch. | Check every module rating. Allow around 1–2 mA for a typical red LED with 1k at 3.3 V. Confirm LED voltage. |
-| B logic and fan | Sum microphone, GPS, meter, relay driver and coil, PIR, IR, sonar, probes and translators. Budget fan startup separately. | Fan is 12 V, 80 mA nominal. Check contact DC motor rating, inrush, wire ampacity and protection. |
+| B logic and fan | Sum microphone, GPS, meter, relay driver and coil, PIR, IR, sonar, probes and translators. Budget fan startup separately. | Owner reports a 12 V, 0.8 A fan. Verify label, contact DC motor rating, inrush, wire ampacity and protection. |
 | Display and optional radio | No allocated power until identified. Include backlight, touch and peak transmitter demand if adopted. | Do not power an unknown antenna module or bare display from a header. |
 
 **Budget rule**  
@@ -273,15 +273,15 @@ Only a fused, low-voltage DC model load is in scope. Leave the fan, coil and ser
 **Fan branch**  
 VF +12 V → fuse → disconnect → ACS712 IP+ → IP− → relay COM → NO → fan positive. Fan negative returns to VF negative. Never put a current sensor across the supply. Low-voltage model loads only.
 
-## Can the meter resolve an 80 mA fan?
+## Can the meter resolve the reported 0.8 A fan?
 
-The 0.96 W figure comes from the fan label. It is a nominal estimate. Real consumption requires a measured voltage and current with known uncertainty.
+The owner reports 12 V and 0.8 A, or 9.6 W nominal. Confirm the physical label. Real consumption requires a measured voltage and current with known uncertainty.
 
-| Possible ACS712 variant | Nominal sensitivity | Change at 80 mA | After the 20k / 10k divider |
+| Possible ACS712 variant | Nominal sensitivity | Change at 0.8 A | After the 20k / 10k divider |
 |---|---|---|---|
-| 5 A | 185 mV/A | 14.80 mV | 4.93 mV |
-| 20 A | 100 mV/A | 8.00 mV | 2.67 mV |
-| 30 A | 66 mV/A | 5.28 mV | 1.76 mV |
+| 5 A | 185 mV/A | 148.00 mV | 49.33 mV |
+| 20 A | 100 mV/A | 80.00 mV | 26.67 mV |
+| 30 A | 66 mV/A | 52.80 mV | 17.60 mV |
 
 **Acceptance**  
 Verify the actual IC, terminal direction and zero drift. Compare repeated off and on samples against a reference meter. Keep meter_ok false and savings unavailable if readings overlap. Never substitute nameplate power for live data.
@@ -322,7 +322,7 @@ The owner identified two 30-pin WROOM boards, a 12 V fan and two gas modules. On
 | UNO Q + FRDM-MCXN236 | Previously identified | Gateway and heartbeat | Use UNO Q documentation. The generic UNO scan conflicts with prior board identification. |
 | Two 30-pin ESP-WROOM-32 | Owner reported | A and B, Micro-USB CP2102 | Match GPIO labels on both carriers. USB type and pin count alone do not fix header positions. |
 | 2.8 in TFT, 240 × 320 | KMRTM28028-SPI photo | UNO Q STM32, conditional | 14 labels visible. Confirm LCD and touch controllers, voltage and backlight circuit. |
-| 12 V DC fan, 0.08 A | Owner rating | B dry-contact loop | 0.96 W nameplate. Verify starting current and polarity. |
+| 12 V DC fan, 0.8 A (owner reported) | Owner report | B dry-contact loop | 9.6 W nominal. Verify physical label and starting current before selecting protection. |
 | SG90 9 g | Owner reported | A shade model | Confirm actual voltage range, startup and stall. Keep load power isolated. |
 | MQ135 / DHT11 | Owner reported | A air and climate | Confirm breakout pin order, DHT rail and pull-up. |
 | RC522 HW-126 | Owner reported | A badge reader | Verify SPI order and 3.3 V header. |
@@ -338,7 +338,7 @@ The original brief assumed alcohol sensing. There is no MQ3 in the kit. Omit alc
 | Hardware | Evidence | Role | Condition |
 |---|---|---|---|
 | MQ3 absent | Owner confirmed two cans | No physical input | Omit legacy alcohol fields. B34 now belongs to the soil probe. |
-| Current module | IC unconfirmed | B32 reserved | Need IC marking and sensitivity. Test at 80 mA before trusting readings. |
+| Current module | IC unconfirmed | B32 reserved | Need IC marking and sensitivity. Test at actual fan load against a reference meter before trusting readings. |
 | Flame / LDR / buzzer | Reported present | A reservations | Verify flame board, LDR type, buzzer driver and indicator LED. |
 | SOS pushbutton | Reported present | B25 reserved | Confirm normally open contact or explicitly defer physical SOS. |
 | MQ7 | Owner reported | B36 reserved, no wire | Hold all leads until the exact heater, power and sampling requirements are verified. |
@@ -598,7 +598,7 @@ BENCH is the previous Mac setup. HOLD is a proposed path. RESERVE stays free. OP
 | W099 HOLD | Relay module, type pending / COM | ACS712 IP- | VF 12 V DC / VF return | Contact  •  Dry contact input in separate fused DC loop. |
 | W100 HOLD | Relay module, type pending / NO | Fan plus | VF 12 V DC / VF return | Contact  •  Normally open. Verify DC motor startup rating and contact suppression. |
 | W101 HOLD | Relay module, type pending / NC contact | Open | Open / None | Unused  •  Insulate unused terminal. |
-| W102 HOLD | Fan loop / Supply + | Fuse then disconnect then ACS712 IP+ | VF 12 V DC / VF return | Load  •  12 V DC, fan label 80 mA. Check inrush, polarity, protection and connector ratings. |
+| W102 HOLD | Fan loop / Supply + | Fuse then disconnect then ACS712 IP+ | VF 12 V DC / VF return | Load  •  12 V DC, owner reports 12 V, 0.8 A. Verify label, inrush, polarity, protection and connector ratings. |
 | W103 HOLD | Fan loop / ACS712 IP- | Relay COM | VF 12 V DC / VF return | Load  •  Only fan current crosses the sensor. Check terminal direction. |
 | W104 HOLD | Fan loop / Fan + | Relay NO | VF 12 V DC / VF return | Load  •  Select suppression from actual motor type. |
 | W105 HOLD | Fan loop / Fan minus | VF return | VF 12 V DC / VF return | Load  •  Return directly to load supply. Keep this loop separate under the isolated contact design. |

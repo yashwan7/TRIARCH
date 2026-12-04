@@ -469,7 +469,7 @@ def simulate(db, s, scenario, cycles, buffer=None):
             "mq3_base": 125,
             "sound_rms": 44,
             "sound_rms_base": 40,
-            "current_a": 0.08 if cmd["fan_relay"] else 0,
+            "current_a": 0.8 if cmd["fan_relay"] else 0,
             "voltage_v": 12,
             "dc": True,
             "meter_ok": True,

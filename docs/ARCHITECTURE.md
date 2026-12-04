@@ -68,4 +68,6 @@ The opaque SOS ID persists across restart. Status moves from open to acknowledge
 
 The Energy page reads validated intervals through the station. A difference is conditional on comparable operating periods. [Calculation and worked example](ENERGY_EVIDENCE.md)
 
+The next demo milestone adds inspectable ESP-to-gateway link measurements and an NXP connectivity inference result, with focused TFT pages. [Screen layout, serial responsibility and model evidence plan](DEMO_PLAN.md)
+
 The historical map, illustrative dispatch, Copilot and wallet remain accessible in the [engineering simulation](http://127.0.0.1:8000/?mode=demo&tools=1). Use the hospital views for demonstrations. Follow [handoff and release checks](HANDOFF.md) before device integration.

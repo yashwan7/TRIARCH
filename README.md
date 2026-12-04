@@ -21,7 +21,7 @@ The browser assets, rules and SQLite history run locally after setup. Keep this 
 
 ## Project guide
 
-- [Five-minute demonstration](docs/HACKBITES_FOCUS.md) and [architecture, interfaces and evidence rules](docs/ARCHITECTURE.md)
+- [Five-minute demonstration](docs/HACKBITES_FOCUS.md), [connectivity model and TFT plan](docs/DEMO_PLAN.md) and [architecture](docs/ARCHITECTURE.md)
 - [Integration handoff](docs/HANDOFF.md) and [team assignments](docs/WORK_SPLIT.md)
 - [Wiring review R0.4](docs/wiring/README.md) and [printable diagrams](output/pdf/TRIARCH-wiring-review.pdf). Pending checks are marked HOLD.
 - [UNO Q and NXP bench history](docs/BRAIN_BRINGUP.md), [heartbeat monitor](docs/CONTINUITY.md) and [ESP32 USB bench history](docs/ESP32_BENCH.md)
