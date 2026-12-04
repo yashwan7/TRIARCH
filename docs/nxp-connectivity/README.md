@@ -2,7 +2,7 @@
 
 Scope: the FRDM-MCXN236 side only. It covers the request parser, the fixed-point inference interface, a disabled model stub and host tests. The UNO Q host driver, feature capture, training, API, dashboard and TFT are owned elsewhere (see [DEMO_PLAN](../DEMO_PLAN.md)).
 
-**Status (2026-12-04):** The portable core passes the host suite and the SDK board build links (see *Build and resource use*). Nothing has been flashed. No model is enabled. Every request answers `model_unavailable` or `insufficient`.
+**Status (2026-12-04):** The portable core passes the host suite, the SDK board build links, and a temporary SRAM run on the owner's FRDM-MCXN236 produced a heartbeat and the expected request/reply (see [integration review](INTEGRATION_REVIEW.md)). Flash was not programmed. No model is enabled. Valid requests answer `model_unavailable` or `insufficient`; malformed/replayed requests remain silent.
 
 ## Files
 
@@ -28,7 +28,7 @@ LPUART4 (FLEXCOMM4) carries the MCU-Link VCOM at 115200 baud, 8N1, no flow contr
 |---|---|---|
 | accepted | Valid syntax and ranges, advancing ID, fresh window, no `-1` | Runs `link_model_infer`. Today: `TRIARCH-PRED/1 <id> none model_unavailable -1 -1 -1` |
 | missing input | Any feature is `-1` | `... <id> <version or none> insufficient -1 -1 -1` |
-| stale | `window_end` ≤ last fresh `window_end`, or more than 30 s behind the UNO Q clock estimate | `... insufficient -1 -1 -1`. The ID is consumed. |
+| stale | `window_end` < last fresh `window_end`, or more than 30 s behind the UNO Q clock estimate | `... insufficient -1 -1 -1`. The ID is consumed. |
 | replay | ID not ahead of the last ID (serial-number compare, wrap-safe) | **No reply** |
 | malformed | Any syntax or range error, bare LF, control or non-ASCII byte | **No reply** |
 | oversized | More than 160 bytes before LF | **No reply.** Discards until LF. |
@@ -37,6 +37,8 @@ LPUART4 (FLEXCOMM4) carries the MCU-Link VCOM at 115200 baud, 8N1, no flow contr
 The parser is strict: base-10 only, single spaces, no sign on unsigned fields, no leading zeros, `-0` rejected. Only the exact `-1` is the unavailable sentinel.
 
 **Clock-free freshness.** The NXP has no UTC clock. It keeps the last fresh `window_end` together with its own millisecond tick and estimates the UNO Q clock from them.
+
+Two nodes may share the same window end with distinct advancing request IDs. An equal end does not refresh the clock anchor, so repeating that window cannot keep it fresh. UNO Q must submit windows in nondecreasing end-time order, associate each request ID with its source node, and reject duplicate node/window submissions. Absolute age checks remain a gateway responsibility, especially after a new NXP clock baseline.
 
 **Resync:**
 - No advancing request for 5 s gives a new request-ID baseline. This recovers from a gateway restart or unplug.
@@ -109,7 +111,7 @@ arm-none-eabi-readelf -lW .triarch/nxp-connectivity/triarch_nxp_connectivity.elf
 
 **Measured build (Dec 4, 2026, built on the owner's Mac by Codex in the `unoq-gateway` worktree):** `arm-gnu-toolchain-14.2.rel1-darwin-arm64` (GCC 14.2.1) against `~/mcuxpresso/SDK_MCXN236`. `arm-none-eabi-size -A` gives `.text` 16,308 B, `.data` 96 B, `.bss` 1,408 B and `.ARM.exidx` 8 B. One load segment at `0x20000000` holds 0x401c B file and 0x45a0 B (17,824 B) in memory. That is 17.4 KiB of the 128 KiB SRAM, plus the 4 KiB stack reserved by `sram.ld`. Flash use is 0 because the image is SRAM-only, like the heartbeat. A flash variant is out of scope until requested. The SDK calls `LPUART_TransferCreateHandle`, `LPUART_TransferStartRingBuffer`, `LPUART_TransferReceiveNonBlocking` and `SysTick_Config` compiled and linked against this SDK.
 
-Cycle counts: configure with `-DTRIARCH_LINK_DIAG=ON`. After each result the board then prints `TRIARCH-NXPDIAG/1 infer_cycles <n>` from the DWT counter. This needs the physical board, so it is **pending**. With no model, the number only measures the stub.
+Cycle counts: configure with `-DTRIARCH_LINK_DIAG=ON`. After each result the board then prints `TRIARCH-NXPDIAG/1 infer_cycles <n>` from the DWT counter. The Dec 4 physical SRAM check reported **54 cycles for the disabled-model stub** on one request. This is not a neural-network benchmark. Parser timing, a trained model's timing and worst-case timing remain pending.
 
 ## Device bring-up (when the owner asks; do not flash otherwise)
 
@@ -135,7 +137,7 @@ Cycle counts: configure with `-DTRIARCH_LINK_DIAG=ON`. After each result the boa
 
 ## Physical checks still pending
 
-- Heartbeat unchanged on the board, and continuity monitor still passes
-- Request/response, replay, missing input, unplug/reconnect and reset over the MCU-Link VCOM, then through the powered hub from the UNO Q
-- DWT cycle counts for parse and inference (stub now; real only with an approved model)
+- Continuity monitor integration with the bidirectional serial owner (the physical heartbeat was observed)
+- Additional physical replay, missing-input, unplug/reconnect and reset checks over the MCU-Link VCOM; all direct UNO Q-to-NXP powered-hub checks
+- DWT cycle counts for parsing and a validated model, plus timing under load (one disabled-stub measurement was observed)
 - Golden vectors on target once an approved artifact exists

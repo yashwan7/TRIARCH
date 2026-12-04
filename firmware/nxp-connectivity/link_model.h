@@ -20,6 +20,9 @@
 
 #include "link_protocol.h"
 
+/* Public wire token, also used by the board's missing-input response path. */
+#define LINK_MODEL_NONE_VERSION "none"
+
 typedef struct {
     int32_t offset;
     int32_t mult;

@@ -168,14 +168,18 @@ static link_line_status_t check_sequence(link_protocol_t *p, const link_request_
     if (window_ref) {
         /* The UNO Q clock should have advanced about as far as ours since the last fresh window. */
         uint64_t estimate = p->last_window_end_ms + since;
-        if (r->window_end_ms <= p->last_window_end_ms ||
+        if (r->window_end_ms < p->last_window_end_ms ||
             r->window_end_ms + LINK_STALE_MS < estimate) {
             return LINK_LINE_STALE; /* a stale window never moves the reference */
         }
     }
-    p->have_window_ref = true;
-    p->last_window_end_ms = r->window_end_ms;
-    p->last_window_rx_ms = now_ms;
+    /* Two nodes can share a window end. A second request must not move the
+     * clock anchor and make an unchanged window appear fresh indefinitely. */
+    if (!window_ref || r->window_end_ms > p->last_window_end_ms) {
+        p->have_window_ref = true;
+        p->last_window_end_ms = r->window_end_ms;
+        p->last_window_rx_ms = now_ms;
+    }
 
     for (int i = 0; i < LINK_FEATURE_COUNT; ++i) {
         if (r->feature[i] == LINK_SENTINEL_UNAVAILABLE) {

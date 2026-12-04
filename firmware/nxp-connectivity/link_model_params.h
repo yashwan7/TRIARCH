@@ -11,6 +11,5 @@
 #define TRIARCH_LINK_MODEL_PARAMS_H
 
 #define LINK_MODEL_AVAILABLE 0
-#define LINK_MODEL_NONE_VERSION "none"
 
 #endif

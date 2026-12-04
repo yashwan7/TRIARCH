@@ -312,8 +312,9 @@ static void test_stale_windows(void)
     char buf[160];
     link_protocol_init(&p);
     CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 1, T0, T0 + 10000), 0, NULL), LINK_LINE_ACCEPTED);
-    /* same window end with a new id */
-    CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 2, T0, T0 + 10000), 1000, NULL), LINK_LINE_STALE);
+    /* Two nodes may share a window end; only the request id must advance. */
+    CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 2, T0, T0 + 10000), 1000, NULL), LINK_LINE_ACCEPTED);
+    CHECK_EQ(p.last_window_rx_ms, 0);
     /* backward window */
     CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 3, T0 - 5000, T0 + 5000), 2000, NULL), LINK_LINE_STALE);
     /* stale ids are consumed, so they cannot be replayed */
@@ -324,7 +325,20 @@ static void test_stale_windows(void)
     CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 5, T0 + 2000, T0 + 12000), 43000, NULL), LINK_LINE_STALE);
     /* a fresh window at that time is accepted */
     CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 6, T0 + 41000, T0 + 51000), 44000, NULL), LINK_LINE_ACCEPTED);
-    CHECK_EQ(p.counters.stale, 3);
+    CHECK_EQ(p.counters.stale, 2);
+}
+
+static void test_equal_windows_expire(void)
+{
+    link_protocol_t p;
+    char buf[160];
+    link_protocol_init(&p);
+    CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 1, T0, T0 + 10000), 0, NULL), LINK_LINE_ACCEPTED);
+    CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 2, T0, T0 + 10000), 1000, NULL), LINK_LINE_ACCEPTED);
+    CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 2, T0, T0 + 10000), 1001, NULL), LINK_LINE_REPLAY);
+    CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 3, T0, T0 + 10000), 30000, NULL), LINK_LINE_ACCEPTED);
+    CHECK_EQ(p.last_window_rx_ms, 0);
+    CHECK_EQ(send(&p, req_line(buf, sizeof(buf), 4, T0, T0 + 10000), 30001, NULL), LINK_LINE_STALE);
 }
 
 static void test_clock_step_recovers(void)
@@ -521,6 +535,7 @@ int main(void)
     test_missing_inputs();
     test_replay_and_wrap();
     test_stale_windows();
+    test_equal_windows_expire();
     test_clock_step_recovers();
     test_timeout_unplug_reconnect();
     test_board_reset();

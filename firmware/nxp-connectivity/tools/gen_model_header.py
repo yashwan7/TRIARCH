@@ -26,7 +26,6 @@ DISABLED = """/*
 #define TRIARCH_LINK_MODEL_PARAMS_H
 
 #define LINK_MODEL_AVAILABLE 0
-#define LINK_MODEL_NONE_VERSION "none"
 
 #endif
 """
@@ -80,7 +79,6 @@ def render(m):
         "#ifndef TRIARCH_LINK_MODEL_PARAMS_H\n#define TRIARCH_LINK_MODEL_PARAMS_H\n\n",
         '#include "link_model.h"\n\n',
         "#define LINK_MODEL_AVAILABLE 1\n",
-        '#define LINK_MODEL_NONE_VERSION "none"\n\n',
     ]
     for i, layer in enumerate(q["layers"]):
         if len(layer["weights"]) != layer["in_n"] * layer["out_n"] or len(layer["bias"]) != layer["out_n"]:
