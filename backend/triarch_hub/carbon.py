@@ -1,3 +1,4 @@
+import math
 import os
 import time
 
@@ -36,19 +37,39 @@ def receipt(db, kind, amount, party, status):
     return dict(**tx, record_hash=digest)
 
 
+def _finite_number(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
 def measure(db, s, p, ts):
     # Integrate once per current sample. Do not credit outages or warm-up.
     previous = s.get("meter")
+    voltage_v = p.get("voltage_v")
+    current_a = p.get("current_a")
     if (
-        p.get("current_a") is None
-        or not p.get("ready", True)
-        or not p.get("meter_ok")
+        not _finite_number(ts)
+        or ts < 0
+        or p.get("ready", True) is not True
+        or p.get("meter_ok") is not True
         or p.get("dc") is not True
-        or p.get("voltage_v") is None
+        or not _finite_number(voltage_v)
+        or not 0 < voltage_v <= 250
+        or not _finite_number(current_a)
+        or not 0 <= current_a <= 100
     ):
         s.pop("meter", None)
         return
-    watts = p["voltage_v"] * p["current_a"]
+    watts = float(voltage_v) * float(current_a)
+    if not math.isfinite(watts) or watts < 0:
+        s.pop("meter", None)
+        return
+    ts = float(ts)
+    if previous and _finite_number(previous.get("ts")) and ts < previous["ts"]:
+        return
     s["meter"] = {
         "ts": ts,
         "power_w": watts,
@@ -62,17 +83,21 @@ def measure(db, s, p, ts):
     if (
         not previous
         or not previous.get("verified_dc")
-        or not 0 < ts - previous["ts"] <= 15
+        or not _finite_number(previous.get("ts"))
     ):
         return
-    dt = ts - previous["ts"]
+    dt = ts - float(previous["ts"])
+    if not 0 < dt <= 15:
+        return
     # Assign evidence only when the sample pair fits the active period.
     run = db.execute("SELECT id,mode,start FROM runs WHERE stop IS NULL").fetchone()
-    if run and previous["ts"] < run["start"]:
+    if run and (not _finite_number(run["start"]) or float(previous["ts"]) < float(run["start"])):
         run = None
+    if db.execute("SELECT 1 FROM dc_intervals WHERE ts=?", (ts,)).fetchone():
+        return
     db.execute(
         "INSERT INTO dc_intervals(ts,run_id,seconds,wh) VALUES(?,?,?,?)",
-        (ts, run["id"] if run else None, dt, watts * dt / 3600),
+        (ts, run["id"] if run else None, dt, watts * dt / 3600.0),
     )
     ref = baseline(db)
     saved = (
