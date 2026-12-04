@@ -1,0 +1,144 @@
+# NXP connectivity firmware (Connectivity Reliability interface)
+
+Scope: the FRDM-MCXN236 side only. It covers the request parser, the fixed-point inference interface, a disabled model stub and host tests. The UNO Q host driver, feature capture, training, API, dashboard and TFT are owned elsewhere (see [DEMO_PLAN](../DEMO_PLAN.md)).
+
+**Status (2026-12-04):** The portable core passes the host suite. The SDK board build has not run yet because this session had no Linux ARM toolchain (see *Build and resource use*). Nothing has been flashed. No model is enabled. Every request answers `model_unavailable` or `insufficient`.
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| `firmware/nxp-connectivity/link_protocol.[ch]` | Portable, SDK-free line framing, strict parser, replay/stale/idle logic and response/heartbeat formatting. No heap, no floats. |
+| `firmware/nxp-connectivity/link_model.[ch]` | Integer-only int8 kernels (input quantize, dense, requantize) and the model descriptor. Returns `model_unavailable` unless an approved descriptor is compiled in. |
+| `firmware/nxp-connectivity/link_model_params.h` | Generated header. It currently holds `LINK_MODEL_AVAILABLE 0`. |
+| `firmware/nxp-connectivity/model/manifest.template.json` | The fields the owner must approve, with every value `null`. |
+| `firmware/nxp-connectivity/tools/gen_model_header.py` | Builds the header from an approved `model/manifest.json`. It writes the disabled header while any item is pending. `--check` lists them. |
+| `firmware/nxp-connectivity/main.c`, `CMakeLists.txt`, `sram.ld` | Board program. It uses the same SDK sources, FRDM pin mux, FRO12M clock and SRAM-only link script as `firmware/nxp-heartbeat`. |
+| `tests/nxp-connectivity/` | C test suite (ASan/UBSan), golden-vector runner, independent Python reference, pytest wrapper. |
+
+## Serial behaviour as implemented
+
+LPUART4 (FLEXCOMM4) carries the MCU-Link VCOM at 115200 baud, 8N1, no flow control, ASCII CRLF. RX is interrupt-driven into a 512-byte SDK ring buffer. The main loop writes every output line whole, so heartbeat and result frames never interleave.
+
+**Heartbeat (unchanged):** `TRIARCH-NXP/1 <uint32>\r\n` once per second from boot, starting at 0. `backend/triarch_hub/continuity.py` keeps working without changes. It treats `TRIARCH-PRED/1` lines as malformed and skips them.
+
+**Request** and **result** formats are exactly the proposed ones from the assignment, with no field changes. The firmware handles each complete line as follows:
+
+| Verdict | Condition | Firmware reply |
+|---|---|---|
+| accepted | Valid syntax and ranges, advancing ID, fresh window, no `-1` | Runs `link_model_infer`. Today: `TRIARCH-PRED/1 <id> none model_unavailable -1 -1 -1` |
+| missing input | Any feature is `-1` | `... <id> <version or none> insufficient -1 -1 -1` |
+| stale | `window_end` ≤ last fresh `window_end`, or more than 30 s behind the UNO Q clock estimate | `... insufficient -1 -1 -1`. The ID is consumed. |
+| replay | ID not ahead of the last ID (serial-number compare, wrap-safe) | **No reply** |
+| malformed | Any syntax or range error, bare LF, control or non-ASCII byte | **No reply** |
+| oversized | More than 160 bytes before LF | **No reply.** Discards until LF. |
+| foreign | Different prefix, e.g. an echoed heartbeat | Ignored |
+
+The parser is strict: base-10 only, single spaces, no sign on unsigned fields, no leading zeros, `-0` rejected. Only the exact `-1` is the unavailable sentinel.
+
+**Clock-free freshness.** The NXP has no UTC clock. It keeps the last fresh `window_end` together with its own millisecond tick and estimates the UNO Q clock from them.
+
+**Resync:**
+- No advancing request for 5 s gives a new request-ID baseline. This recovers from a gateway restart or unplug.
+- No fresh window for 60 s gives a new time reference. This recovers from a backward step of the UNO Q clock, after up to 60 s of `insufficient`.
+- An incomplete line idle for 1 s is dropped.
+- A UART overrun drops the partial line so bytes are never spliced together.
+- A board reset clears all state. The heartbeat restarts at 0 and the next request sets a new baseline.
+
+### Provisional bounds (not frozen; agree with Codex)
+
+| Field | Accepted range |
+|---|---|
+| request_id | uint32 |
+| window start/end | 0 … 9999999999999 ms, start < end, length ≤ 600000 ms |
+| sample_count | 1 … 4294967295 |
+| rssi_dbm_milli | −128000 … 0 (ESP32 driver int8 dBm) |
+| pdr_permille, availability_permille | 0 … 1000 |
+| rtt_ms_milli, jitter_ms_milli | 0 … 60000000 (60 s) |
+| max_loss_burst | 0 … 65535 |
+
+## Inference interface (disabled)
+
+The input order follows the protocol: RSSI, PDR, RTT, jitter, max loss burst, availability. The scheme is per-tensor affine int8 with symmetric int8 weights (zero point 0), int32 bias and int32 accumulator. Accumulator overflow is detected and gives `model_unavailable`; it never wraps. A scale is encoded as `mult / 2^shift`, with rounding half away from zero. A final head converts int8 outputs to permille. Any value outside 0…1000 gives `model_unavailable`. The formulas are in `link_model.h`.
+
+**To enable a model (owner only):**
+1. Copy `manifest.template.json` to `model/manifest.json`.
+2. Fill in every approval field, the quantization parameters, the artifact hash and the golden vectors from the offline host model.
+3. Set `"status": "approved"`.
+4. Run `python3 tools/gen_model_header.py model/manifest.json -o link_model_params.h`.
+5. Run the tests. The golden-vector test then compares the C build, the Python reference and the manifest's expected outputs.
+
+No scaling, label, horizon or calibration values are invented here.
+
+The firmware runs on the Cortex-M33 core only. It does not use or claim an NPU.
+
+## Tests
+
+```sh
+make -C tests/nxp-connectivity test          # C suite with -Werror, ASan, UBSan
+python3 -m pytest tests/nxp-connectivity -v  # wraps the above, plus reference/generator checks
+```
+
+Result on 2026-12-04 (Linux aarch64 VM, gcc 11.4.0, Python 3.10.12, pytest 9.2.0): `202 passed, 0 failed` in the C suite. Pytest gave `5 passed, 1 skipped`. The skip is `test_model_golden_vectors`: **PENDING** until an approved manifest and validated artifact exist.
+
+The C suite covers:
+- valid request and response, plus result and heartbeat formatting
+- partial frames and the partial-line timeout
+- oversized lines, including the exact-boundary case
+- 28 bad-line variants (27 malformed, 1 foreign prefix)
+- range boundaries
+- each missing input
+- replay and uint32 ID wrap
+- stale windows and clock-step recovery
+- timeout, unplug/reconnect and millisecond-tick wrap
+- board reset and overrun discard
+- int8 kernel arithmetic on hand-computed vectors
+- model plumbing (a contrived identity network, not a trained model)
+
+## Build and resource use
+
+Board build command (same toolchain and SDK as the heartbeat):
+
+```sh
+cmake -S firmware/nxp-connectivity -B .triarch/nxp-connectivity -G Ninja \
+  -DCMAKE_C_COMPILER="$ARM_GCC" -DMCUX_SDK_ROOT="$MCUX_SDK_ROOT"
+cmake --build .triarch/nxp-connectivity
+arm-none-eabi-size -A .triarch/nxp-connectivity/triarch_nxp_connectivity.elf
+arm-none-eabi-readelf -lW .triarch/nxp-connectivity/triarch_nxp_connectivity.elf  # load segment must be 0x20000000
+```
+
+**Not yet run.** Flash and SRAM use have **not been measured**. The heartbeat ran with `arm-gnu-toolchain-14.2.rel1-darwin-arm64` and `~/mcuxpresso/SDK_MCXN236` on the Mac, which this session could not execute. The calls `LPUART_TransferCreateHandle`, `LPUART_TransferStartRingBuffer`, `LPUART_TransferReceiveNonBlocking` and `SysTick_Config` are standard SDK/CMSIS APIs, but they are unverified against this SDK version until the build runs.
+
+The image is SRAM-only like the heartbeat, so flash use is 0 by design. A flash variant is out of scope until requested.
+
+Cycle counts: configure with `-DTRIARCH_LINK_DIAG=ON`. After each result the board then prints `TRIARCH-NXPDIAG/1 infer_cycles <n>` from the DWT counter. This needs the physical board, so it is **pending**. With no model, the number only measures the stub.
+
+## Device bring-up (when the owner asks; do not flash otherwise)
+
+1. Build as above. Check that the load segment is at `0x20000000`.
+2. Run it the same way as the heartbeat (`LinkServer run ... --mode serial:$NXP_SERIAL_PORT:115200 --pass-mark 'TRIARCH-NXP/1 3'`). Confirm the heartbeat counts up.
+3. Open the VCOM read-write at 115200 8N1. Send `TRIARCH-LINK/1 1 1764850000000 1764850010000 20 -61000 975 12500 2300 2 990\r\n` and expect `TRIARCH-PRED/1 1 none model_unavailable -1 -1 -1`.
+4. Resend the same line. Expect no reply (replay).
+5. Send the same line with ID 2 and `-1` RSSI. Expect `insufficient`.
+6. Pull the USB lead during a send and reconnect. Then press reset. The heartbeat must restart at 0 and a new request must be answered.
+7. Repeat steps 3–6 through the powered hub from the UNO Q.
+
+## Open interface questions (for Codex/owner before freezing)
+
+1. **Jitter statistic:** mean absolute difference of consecutive RTTs, standard deviation, or RFC 3550 smoothing? Which window and minimum sample count?
+2. **RSSI aggregate:** mean, median or last value over the window? Is it always a whole dBm (×1000)? A whole-dBm value never collides with the `-1` sentinel.
+3. **Rejection replies:** the firmware stays silent on replay, malformed and oversized lines, and the gateway times out. Does Codex want an explicit reject frame instead? That would be a protocol change, so it has to be agreed first.
+4. **Stale and missing replies:** these answer `insufficient` because only three states exist. Should stale get its own state?
+5. **Constants:** please confirm or replace 5 s ID resync, 30 s stale tolerance, 60 s clock resync, 10 min maximum window, 60 s maximum RTT/jitter, 65535 maximum burst, and 1 s partial-line timeout. What reply deadline will the gateway use?
+6. **VCOM ownership:** `continuity.py` opens the port read-only. The request driver must write, and two processes cannot share one serial device. One gateway process should own the port and route `TRIARCH-NXP/1` lines to continuity and `TRIARCH-PRED/1` lines to inference.
+7. **Version token without a model:** the firmware sends `none`. Is that acceptable?
+8. **Reset detection:** the heartbeat has no boot identifier, so a reset is indistinguishable from loss. Adding one would change the heartbeat contract, so it is not done here.
+9. **Missing-input precedence:** `insufficient` currently wins over `model_unavailable` for `-1` inputs, as the assignment says. Please confirm the dashboard treats both as "no score".
+
+## Physical checks still pending
+
+- SDK build with the real toolchain, plus `arm-none-eabi-size` and SRAM map figures
+- Heartbeat unchanged on the board, and continuity monitor still passes
+- Request/response, replay, missing input, unplug/reconnect and reset over the MCU-Link VCOM, then through the powered hub from the UNO Q
+- DWT cycle counts for parse and inference (stub now; real only with an approved model)
+- Golden vectors on target once an approved artifact exists
