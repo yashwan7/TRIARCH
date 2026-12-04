@@ -91,20 +91,20 @@ def trigger(db, s, flag):
     cap = CaseCapsule(
         patient_id="SOS-" + uuid.uuid4().hex[:10],
         patient_name="Room A · " + flag.replace("_", " ").title(),
-        gps=dict(lat=loc["lat"], lng=loc["lng"], altitude=None),
+        gps={"lat": loc["lat"], "lng": loc["lng"], "altitude": None},
         vitals=vitals,
         red_flags=[flag],
         triage_color="RED",
         sequence_id=0,
     )
-    s["incident"] = dict(
-        capsule=cap.model_dump(),
-        source=s["source"],
-        ack_at=None,
-        blood_group=None,
-        allergies=None,
-        fix=loc["gps_fix"],
-    )
+    s["incident"] = {
+        "capsule": cap.model_dump(),
+        "source": s["source"],
+        "ack_at": None,
+        "blood_group": None,
+        "allergies": None,
+        "fix": loc["gps_fix"],
+    }
     if s["source"] != "simulated":
         s["cmd"]["hold"] = True
     badge = s.get("badge")
@@ -126,8 +126,13 @@ def respond(db, s, resolve, via):
             raise HTTPException(409, "Critical readings are still present.")
         flags = inc["capsule"]["red_flags"]
         environmental = any(f in ("ACTIVE_FLAME", "SMOKE_GAS_EXPOSURE") for f in flags)
-        if environmental and public_room(s)["hazard_state"] not in ("OPTIMAL", "DEGRADED_AIR"):
-            raise HTTPException(409, "Wait for fresh room readings before resolving this alert.")
+        if environmental and public_room(s)["hazard_state"] not in (
+            "OPTIMAL",
+            "DEGRADED_AIR",
+        ):
+            raise HTTPException(
+                409, "Wait for fresh room readings before resolving this alert."
+            )
         incident_archive.record_transition(db, inc, "resolved", now)
         s["closed_id"] = inc["capsule"]["patient_id"]
         s.pop("assigned", None)
@@ -136,11 +141,13 @@ def respond(db, s, resolve, via):
         action = "ALARM_RESET"
     else:
         if inc.get("ack_at") is not None:
-            raise HTTPException(409, "Already acknowledged. Resolve separately after checking the room.")
+            raise HTTPException(
+                409, "Already acknowledged. Resolve separately after checking the room."
+            )
         inc.update(ack_at=now, response_time_s=now - inc["capsule"]["timestamp"])
         incident_archive.record_transition(db, inc, "acknowledged", now)
         action = "ALARM_ACK"
-    append(db, action, dict(via=via, incident=inc["capsule"]["patient_id"]))
+    append(db, action, {"via": via, "incident": inc["capsule"]["patient_id"]})
     return action
 
 
@@ -168,4 +175,4 @@ def scan(db, s, uid, reset=False):
         (now, uid, badge["role"], action, delay, 1),
     )
     if badge["role"] == "RESIDENT":
-        append(db, action, dict(role=badge["role"], response_time_s=delay))
+        append(db, action, {"role": badge["role"], "response_time_s": delay})

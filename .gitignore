@@ -55,3 +55,4 @@ firmware/common/local_config.h
 .triarch/
 *.db-wal
 *.db-shm
+backend/data/*.heartbeat.*

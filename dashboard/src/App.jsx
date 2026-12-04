@@ -107,7 +107,7 @@ async function api(path, body) {
     cache: "no-store",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(path === "station" ? 4000 : 8000),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data)
@@ -122,8 +122,12 @@ function Modal({ title, close, children }) {
   const ref = useRef(null);
   useEffect(() => {
     const el = ref.current;
+    const previous = document.activeElement;
     el.showModal();
-    return () => el.close();
+    return () => {
+      el.close();
+      previous?.focus?.();
+    };
   }, []);
   return (
     <dialog
@@ -349,7 +353,7 @@ function Ward({ d, show, go, active, open, lost }) {
             <span className="overline">
               <Hospital /> {d.room}
             </span>
-            <h2>{title}</h2>
+            <h2 aria-live="polite">{title}</h2>
             <p>{detail}</p>
             <button onClick={() => (active ? go("response") : show("system"))}>
               {active ? "Open response" : "View connections"}
@@ -660,8 +664,44 @@ function Energy({ d, act, disabled }) {
               <strong>{fmt(e.wh, " Wh", 5)}</strong>
             </div>
           </div>
+          {demo && (
+            <details>
+              <summary>Try a simulated fan comparison</summary>
+              <p>
+                Use normal conditions. Select Fan on and record a baseline. Stop
+                after coverage appears. Select Fan off and repeat for the
+                comparison. Restore automatic mode when finished.
+              </p>
+              <div className="buttons">
+                {[1, 0].map((fan) => (
+                  <button
+                    key={fan}
+                    disabled={disabled}
+                    onClick={() =>
+                      act("breathenet/control", {
+                        auto_mode: false,
+                        fan_relay: fan,
+                      })
+                    }
+                  >
+                    Fan {fan ? "on" : "off"}
+                  </button>
+                ))}
+                <button
+                  disabled={disabled}
+                  onClick={() => act("breathenet/control", { auto_mode: true })}
+                >
+                  Restore automatic
+                </button>
+              </div>
+              <p>
+                Simulation uses 12 V and 0.08 A when on, and zero current when
+                off. Wait for the next sample after each change.
+              </p>
+            </details>
+          )}
           <Value label="Valid sample coverage" value={duration(e.seconds)} />
-          <Value label="Last valid meter sample" value={stamp(e.meter_ts)} />
+          <Value label="Meter sample time" value={stamp(e.meter_ts)} />
           <p>
             Power requires a validated DC voltage and current pair. Energy
             covers recorded intervals up to 15 seconds apart. Gaps are excluded.
@@ -691,6 +731,15 @@ function Energy({ d, act, disabled }) {
               </>
             )}
           </div>
+          {run && (
+            <p role="status">
+              {run.seconds > 0
+                ? "This period has " +
+                  duration(run.seconds) +
+                  " of usable readings."
+                : "Waiting for two valid samples in this period. Stopping now leaves the comparison unavailable."}
+            </p>
+          )}
           <Value
             label={
               e.comparison_wh < 0
@@ -704,8 +753,15 @@ function Energy({ d, act, disabled }) {
             )}
           />
           <small>
-            Difference in mean power × comparison hours. Requires two
-            consecutive completed periods with valid readings.
+            {e.comparison?.status === "available"
+              ? "Periods #" +
+                e.comparison.baseline_id +
+                " and #" +
+                e.comparison.optimized_id +
+                ". Mean power difference × covered comparison hours."
+              : e.comparison?.status === "insufficient_data"
+                ? "Check timing and measurement coverage in both periods."
+                : "Complete a baseline followed by a comparison with valid measurements."}
           </small>
         </Box>
       </div>
@@ -719,6 +775,9 @@ function Energy({ d, act, disabled }) {
             <Value
               key={r.id}
               label={
+                "#" +
+                r.id +
+                " · " +
                 (r.mode === "baseline" ? "Baseline" : "Comparison") +
                 " · " +
                 stamp(r.start) +
@@ -729,7 +788,10 @@ function Energy({ d, act, disabled }) {
                 " · " +
                 duration(r.seconds) +
                 " · " +
-                fmt(r.wh, " Wh", 5)
+                fmt(r.wh, " Wh", 5) +
+                (r.coverage_fraction == null
+                  ? " · Coverage unavailable"
+                  : " · " + fmt(r.coverage_fraction * 100, "% covered", 1))
               }
             />
           ))
@@ -738,6 +800,65 @@ function Energy({ d, act, disabled }) {
     </>
   );
 }
+function Heartbeat({ lost }) {
+  const [sample, setSample] = useState(null);
+  useEffect(() => {
+    let active = true;
+    async function update() {
+      let result = null;
+      try {
+        const response = await fetch("/api/continuity", {
+          cache: "no-store",
+          signal: AbortSignal.timeout(3000),
+        });
+        const data = await response.json();
+        if (
+          response.ok &&
+          data.schema_version === 1 &&
+          data.source === "hardware" &&
+          ["reporting", "stale"].includes(data.status) &&
+          Number.isInteger(data.sequence) &&
+          data.sequence >= 0 &&
+          data.sequence <= 4294967295 &&
+          data.stale_after_s > 0 &&
+          typeof data.last_seen_at === "string" &&
+          Number.isFinite(Date.parse(data.last_seen_at))
+        )
+          result = data;
+      } catch {
+        /* The optional monitor can be absent. */
+      }
+      if (active) setSample(result);
+    }
+    update();
+    const timer = setInterval(update, 4000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+  return (
+    <>
+      <Value
+        label="NXP heartbeat"
+        value={
+          lost || !sample
+            ? "Unavailable"
+            : sample.status === "reporting"
+              ? "Counter advancing"
+              : "Stale"
+        }
+      />
+      {sample && (
+        <Value
+          label={"Last confirmed · #" + sample.sequence}
+          value={stamp(sample.last_seen_at)}
+        />
+      )}
+    </>
+  );
+}
+
 function Console() {
   const route = () =>
     tabs.find(([id]) => location.hash === "#" + id)?.[0] || "ward";
@@ -775,7 +896,10 @@ function Console() {
           const x = await fetch("/api/station", {
             cache: "no-store",
             signal: AbortSignal.timeout(4000),
-          }).then((r) => r.json());
+          }).then((r) => {
+            if (!r.ok) throw Error("Device status unavailable");
+            return r.json();
+          });
           if (alive) alert(!!x.active_id);
         } catch {
           /* Keep any previous device warning visible. */
@@ -896,7 +1020,7 @@ function Console() {
             value={stamp(d.nodes[n].ts)}
           />
         ))}
-        <Value label="NXP heartbeat" value="No monitor linked" />
+        {!demo && <Heartbeat lost={lost} />}
         <Value
           label="Internet access"
           value={d.wan_drill ? "Outage drill" : "Unmeasured"}
@@ -1163,6 +1287,11 @@ function Console() {
       </main>
       {dialog && (
         <Modal title={dialog[0]} close={close}>
+          {lost && (
+            <p role="alert">
+              Disconnected · showing the last snapshot. Changes are paused.
+            </p>
+          )}
           {notice}
           {dialog[1]}
         </Modal>

@@ -60,10 +60,28 @@ async def answer(question, domain, context, offline):
                     source = "ollama:" + model + " / verified local facts"
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
-    return dict(answer="\n\n".join(allowed[k] for k in keys), evaluation_source=source)
+    return {
+        "answer": "\n\n".join(allowed[k] for k in keys),
+        "evaluation_source": source,
+    }
 
 
 def facts(db, state):
+    if state["source"] != "simulated":
+        from .station import snapshot
+
+        view = snapshot(db, state)
+        difference = view["energy"]["comparison_wh"]
+        return {
+            "AIR": "Room A · " + view["hazard"] + ". Physical controls held.",
+            "EMERGENCY": (
+                "Local SOS active." if view["active_id"] else "No open SOS recorded."
+            )
+            + " External dispatch is unavailable.",
+            "CARBON": "A comparable pair of measured fan periods is unavailable."
+            if difference is None
+            else f"Model fan baseline minus comparison over measured time: {difference:.5f} Wh.",
+        }
     s = public_room(state)
     c = carbon.summary(db, s)
     w = carbon.wallet(db)
@@ -83,8 +101,8 @@ def facts(db, state):
     emergency = "No open room SOS. Dispatch and capacity are simulated."
     if s["incident"]:
         emergency = f"Open SOS for {s['incident']['capsule']['red_flags'][0]}. Follow the site emergency plan and contact local emergency services from safety. No external call was made. Nearest listed demo hospital is {d['hospitals'][0]['name']}. Confirm actual availability independently."
-    return dict(
-        AIR=room,
-        EMERGENCY=emergency,
-        CARBON=f"Estimated savings are {c['kwh_saved']:.6f} kWh against {c['baseline_power_w']:.1f} W, or {c['co2_avoided_kg']:.6f} kg CO₂e. The building has {w['available']:.6f} demo credits. These have no cash value.",
-    )
+    return {
+        "AIR": room,
+        "EMERGENCY": emergency,
+        "CARBON": f"Estimated savings are {c['kwh_saved']:.6f} kWh against {c['baseline_power_w']:.1f} W, or {c['co2_avoided_kg']:.6f} kg CO₂e. The building has {w['available']:.6f} demo credits. These have no cash value.",
+    }

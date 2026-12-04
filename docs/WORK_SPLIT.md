@@ -2,7 +2,9 @@
 
 One hospital room, one local incident record. Ward staff need to see what happened, who still needs to act and whether the data is current. Facilities staff can compare energy on the model fan circuit. Keep every sensor in the inventory. Keep the overview small.
 
-## Send one prompt to each person
+## Original assignments and review prompts
+
+The integrated implementation now covers these interfaces. Use the prompts to review incoming contributions against the current branch and fill remaining gaps. Check commit history before repeating any task.
 
 Each link is a complete assignment. Copy the entire file into the named tool with access to its own checkout. All three branches start at the hospital checkpoint on `codex/hospital-operations`. Work can begin in parallel.
 
@@ -16,7 +18,7 @@ Use separate clones, even on one laptop. A chat-only tool may need the selected 
 
 ## Shared interface for this milestone
 
-The current gateway already serves `GET /api/station` and the incident history and report APIs. See [architecture](ARCHITECTURE.md). Preserve existing names, units, nullability, source separation and report version 1. The additions below are agreed targets for the three assignments. The checkpoint can run without either extension.
+The current gateway already serves `GET /api/station` and the incident history and report APIs. See [architecture](ARCHITECTURE.md). Preserve existing names, units, nullability, source separation and report version 1. The shared contracts below are implemented in the integration branch. The console tolerates an older gateway without the optional fields.
 
 ### NXP status
 

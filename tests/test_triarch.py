@@ -40,15 +40,35 @@ def client(tmp_path, monkeypatch):
 
 def packet(node, seq, ts, **changes):
     p = (
-        dict(mq135=200, mq135_base=200, temp_c=26, rh_pct=50, ldr_pct=65, flame=False)
+        {
+            "mq135": 200,
+            "mq135_base": 200,
+            "temp_c": 26,
+            "rh_pct": 50,
+            "ldr_pct": 65,
+            "flame": False,
+        }
         if node == N1
-        else dict(mq3=180, mq3_base=180, current_a=0.2, voltage_v=12, dc=True, meter_ok=True, sound_rms=0, sound_rms_base=0)
+        else {
+            "mq3": 180,
+            "mq3_base": 180,
+            "current_a": 0.2,
+            "voltage_v": 12,
+            "dc": True,
+            "meter_ok": True,
+            "sound_rms": 0,
+            "sound_rms_base": 0,
+        }
     )
     p.update(changes)
     key = "test-one" if node == N1 else "test-two"
-    return dict(
-        node=node, seq=seq, ts=ts, payload=p, sig=compute_hmac(key, node, seq, ts, p)
-    )
+    return {
+        "node": node,
+        "seq": seq,
+        "ts": ts,
+        "payload": p,
+        "sig": compute_hmac(key, node, seq, ts, p),
+    }
 
 
 def send(c, *args, **kw):
@@ -58,14 +78,17 @@ def send(c, *args, **kw):
 
 
 def test_score_boundaries_and_baselines():
-    assert score_room(dict(mq135=230, mq3=75), dict(mq135=300, mq3=75))[:2] == (
+    assert score_room({"mq135": 230, "mq3": 75}, {"mq135": 300, "mq3": 75})[:2] == (
         100,
         "OPTIMAL",
     )
-    assert score_room(dict(mq135=400), {})[:2] == (55, "DEGRADED_AIR")
-    assert score_room(dict(mq3=501), {})[:2] == (75, "CRITICAL_GAS")
-    assert score_room(dict(flame=True), {})[:2] == (10, "CRITICAL_FIRE")
-    assert score_room(dict(mq135=400, mq3=350, temp_c=45, sound_rms=300), {})[0] == 0
+    assert score_room({"mq135": 400}, {})[:2] == (55, "DEGRADED_AIR")
+    assert score_room({"mq3": 501}, {})[:2] == (75, "CRITICAL_GAS")
+    assert score_room({"flame": True}, {})[:2] == (10, "CRITICAL_FIRE")
+    assert (
+        score_room({"mq135": 400, "mq3": 350, "temp_c": 45, "sound_rms": 300}, {})[0]
+        == 0
+    )
 
 
 def test_wire_compatibility():
@@ -143,7 +166,12 @@ def test_signed_sos_websocket_badge_and_restart(client):
     assert ack().status_code == 409
     send(client, N1, 4, t + 7)
     assert ack().status_code == 409
-    assert client.post("/api/breathenet/rfid-scan", json={"uid":"02","reset":True}).json()["action"] == "ALARM_RESET"
+    assert (
+        client.post(
+            "/api/breathenet/rfid-scan", json={"uid": "02", "reset": True}
+        ).json()["action"]
+        == "ALARM_RESET"
+    )
     assert client.get("/api/patients").json() == []
 
 
@@ -171,7 +199,10 @@ def test_control_hysteresis_and_instant_panic(client):
         send(client, N1, i, t + 5 * (i - 1))
         assert send(client, N2, i, t + 5 * (i - 1))["cmd"]["fan_relay"] == int(i < 4)
     assert client.post("/api/breathenet/calibrate").status_code == 200
-    assert client.post("/api/breathenet/control", json={"servo_angle": 35}).status_code == 409
+    assert (
+        client.post("/api/breathenet/control", json={"servo_angle": 35}).status_code
+        == 409
+    )
     assert send(client, N2, 5, t + 16, sos=True)["alarm"]
 
 
@@ -226,7 +257,7 @@ def test_wallet_receipts_and_projection(client):
     def sale(value, action):
         return client.post(
             "/api/carbon/sale?demo=1",
-            json=dict(credits=value, action=action, buyer="School"),
+            json={"credits": value, "action": action, "buyer": "School"},
         )
 
     assert sale(-1, "SELL").status_code == 422
@@ -241,8 +272,12 @@ def test_wallet_receipts_and_projection(client):
     assert not client.get("/api/ledger/verify?demo=1").json()["valid"]
 
 
-def test_baseline_run_and_missing_measurements(client):
+def test_baseline_run_and_missing_measurements(client, monkeypatch):
     t = int(time.time()) - 12
+    boundaries = iter([t, t + 6])
+    monkeypatch.setattr(
+        "backend.triarch_hub.routes.trial_time", lambda _: next(boundaries)
+    )
     assert client.post("/api/runs/start", json={"mode": "baseline"}).status_code == 200
     send(client, N2, 1, t)
     send(client, N2, 2, t + 5)
@@ -473,11 +508,23 @@ def test_station_missing_is_not_zero_and_no_resource_fixtures(client):
     view = client.get("/api/station").json()
     assert view["source"] == "hardware" and view["score"] is None
     assert view["energy"]["wh"] is None and view["energy"]["power_w"] is None
-    assert not {"dispatch","capacity","blood","wallet","queue"} & view.keys()
+    assert not {"dispatch", "capacity", "blood", "wallet", "queue"} & view.keys()
     now = time.time()
     send(client, N1, 1, now)
-    send(client, N2, 1, now, mq3=None, motion=False, obstacle=True,
-         distance_cm=26, soil_pct=0, water_detected=False, mq7_raw=187, meter_ok=False)
+    send(
+        client,
+        N2,
+        1,
+        now,
+        mq3=None,
+        motion=False,
+        obstacle=True,
+        distance_cm=26,
+        soil_pct=0,
+        water_detected=False,
+        mq7_raw=187,
+        meter_ok=False,
+    )
     view = client.get("/api/station").json()
     b = view["nodes"][N2]["values"]
     assert view["score"] == 100 and view["controls"]["hold"]
@@ -495,39 +542,121 @@ def test_station_manual_incident_has_separate_steps_and_private_archive(client):
     client.post("/api/breathenet/sos")
     id = client.get("/api/station").json()["active_id"]
     path = "/api/response/incidents/" + id
-    assert client.post(path+"/resolve", json={"checked":True}).status_code == 409
-    assert client.post(path+"/acknowledge?demo=1").status_code == 409
-    assert client.post(path+"/acknowledge").status_code == 200
-    assert client.post(path+"/acknowledge").status_code == 409
-    assert client.post(path+"/resolve",json={"checked":False}).status_code == 422
-    assert client.post(path+"/resolve",json={"checked":True}).status_code == 200
-    assert client.post(path+"/resolve",json={"checked":True}).status_code == 409
+    assert client.post(path + "/resolve", json={"checked": True}).status_code == 409
+    assert client.post(path + "/acknowledge?demo=1").status_code == 409
+    assert client.post(path + "/acknowledge").status_code == 200
+    assert client.post(path + "/acknowledge").status_code == 409
+    assert client.post(path + "/resolve", json={"checked": False}).status_code == 422
+    assert client.post(path + "/resolve", json={"checked": True}).status_code == 200
+    assert client.post(path + "/resolve", json={"checked": True}).status_code == 409
     with TestClient(app) as restarted:
-        report=restarted.get(path+"/report").json()
-        assert [i["kind"] for i in report["timeline"]] == ["opened","acknowledged","resolved"]
+        report = restarted.get(path + "/report").json()
+        assert [i["kind"] for i in report["timeline"]] == [
+            "opened",
+            "acknowledged",
+            "resolved",
+        ]
         assert report["integrity"]["capsule_signature_valid"]
         assert "patient" not in json.dumps(report) and "uid" not in json.dumps(report)
         assert restarted.get("/api/station").json()["active_id"] is None
 
 
-def test_station_compares_only_measured_dc_intervals_including_increases(client):
-    t=time.time()+1
-    for i,mode in enumerate(["baseline","optimized"]):
-        assert client.post("/api/runs/start",json={"mode":mode}).is_success
+def test_station_compares_only_measured_dc_intervals_including_increases(
+    client, monkeypatch
+):
+    t = time.time() - 16
+    boundaries = iter([t, t + 6, t + 10, t + 16])
+    monkeypatch.setattr(
+        "backend.triarch_hub.routes.trial_time", lambda _: next(boundaries)
+    )
+    for i, mode in enumerate(["baseline", "optimized"]):
+        assert client.post("/api/runs/start", json={"mode": mode}).is_success
         for j in range(2):
-            send(client,N2,2*i+j+1,t+10*i+5*j,current_a=.04*(i+1))
+            send(
+                client, N2, 2 * i + j + 1, t + 10 * i + 5 * j, current_a=0.04 * (i + 1)
+            )
         assert client.post("/api/runs/stop").is_success
-    e=client.get("/api/station").json()["energy"]
-    assert e["seconds"]==10 and e["wh"]==pytest.approx((.48+.96)*5/3600)
-    assert e["comparison_wh"]==pytest.approx(-.48*5/3600)
-    send(client,N2,5,t+20,voltage_v=None)
+    e = client.get("/api/station").json()["energy"]
+    assert e["seconds"] == 10 and e["wh"] == pytest.approx((0.48 + 0.96) * 5 / 3600)
+    assert e["comparison"] == {
+        "status": "available",
+        "baseline_id": 1,
+        "optimized_id": 2,
+    }
+    assert e["runs"][0]["coverage_fraction"] == pytest.approx(5 / 6)
+    assert e["comparison_wh"] == pytest.approx(-0.48 * 5 / 3600)
+    send(client, N2, 5, t + 20, voltage_v=None)
     assert client.get("/api/station").json()["energy"]["power_w"] is None
 
 
 def test_station_incomplete_input_does_not_imply_normal_or_excess(client):
-    now=time.time()
-    send(client,N1,1,now,mq135=900,mq135_base=None,flame=None)
-    send(client,N2,1,now,mq3=None,sound_rms_base=None,meter_ok=False)
-    v=client.get("/api/station").json()
-    assert v["score"] is None and v["hazard"]=="PARTIAL"
+    now = time.time()
+    send(client, N1, 1, now, mq135=900, mq135_base=None, flame=None)
+    send(client, N2, 1, now, mq3=None, sound_rms_base=None, meter_ok=False)
+    v = client.get("/api/station").json()
+    assert v["score"] is None and v["hazard"] == "PARTIAL"
     assert v["energy"]["power_w"] is None
+
+
+def test_first_reference_requires_complete_pair_and_controls_stay_held(client):
+    now = time.time()
+    send(client, N1, 1, now, mq135_base=None)
+    assert client.post("/api/breathenet/calibrate").status_code == 409
+    send(client, N2, 1, now, mq3=None, sound_rms_base=None)
+    assert client.get("/api/station").json()["score"] is None
+    assert client.post("/api/breathenet/calibrate").json() == {
+        "mq135": 200,
+        "sound_rms": 0,
+    }
+    send(client, N1, 2, now + 1, mq135_base=None)
+    assert client.get("/api/station").json()["score"] == 100
+    assert (
+        client.post("/api/breathenet/control", json={"auto_mode": True}).status_code
+        == 409
+    )
+
+
+def test_period_coverage_gaps_zero_and_delayed_samples(client, monkeypatch):
+    t = time.time() - 100
+    boundaries = iter([t, t + 40, t + 50, t + 80, t + 90, t + 90])
+    monkeypatch.setattr(
+        "backend.triarch_hub.routes.trial_time", lambda _: next(boundaries)
+    )
+
+    def trial(mode):
+        assert client.post("/api/runs/start", json={"mode": mode}).is_success
+
+    def energy():
+        return client.get("/api/station").json()["energy"]
+
+    trial("baseline")
+    assert energy()["comparison"]["status"] == "in_progress"
+    for seq, offset in enumerate([-10, -5, 0, 15, 30], 1):
+        send(client, N2, seq, t + offset, current_a=1, voltage_v=2)
+    client.post("/api/runs/stop")
+    trial("optimized")
+    send(client, N2, 6, t + 50, current_a=1, voltage_v=1)
+    send(client, N2, 7, t + 65, current_a=1, voltage_v=1)
+    send(client, N2, 8, t + 66, meter_ok=False)
+    send(client, N2, 9, t + 70, current_a=0)
+    client.post("/api/runs/stop")
+    result = energy()
+    assert result["seconds"] == 55
+    assert result["power_w"] is None
+    assert [r["coverage_fraction"] for r in result["runs"]] == [0.5, 0.75]
+    assert result["comparison_wh"] == pytest.approx(15 / 3600)
+    trial("baseline")
+    client.post("/api/runs/stop")
+    assert energy()["comparison_wh"] is None
+    assert energy()["comparison"]["status"] == "no_pair"
+    assert client.get("/api/station?demo=1").json()["energy"]["runs"] == []
+
+
+def test_drill_zero_duration_has_no_comparison(client):
+    client.post("/api/demo/tick")
+    for mode in ("baseline", "optimized"):
+        client.post("/api/runs/start?demo=1", json={"mode": mode})
+        client.post("/api/runs/stop?demo=1")
+    energy = client.get("/api/station?demo=1").json()["energy"]
+    assert energy["comparison"]["status"] == "insufficient_data"
+    assert energy["comparison_wh"] is None

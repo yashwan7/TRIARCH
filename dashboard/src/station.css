@@ -654,3 +654,14 @@ body:has(.station) {
     display: none;
   }
 }
+.station :is(button, a, summary):focus-visible {
+  outline: 3px solid #1485bd;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px white;
+}
+.station summary {
+  cursor: pointer;
+  color: var(--teal, #006e70);
+  padding: 12px 0;
+  font-weight: 650;
+}
