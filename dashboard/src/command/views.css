@@ -63,3 +63,10 @@
   .cx-drills { grid-template-columns: repeat(2, 1fr); }
   .cx-incident-head { flex-wrap: wrap; }
 }
+.cx-guide { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.cx-guide li { display: flex; gap: 10px; align-items: center; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.cx-guide li > svg { width: 16px; height: 16px; color: var(--faint); }
+.cx-guide li.done > svg { color: var(--green); }
+.cx-guide li.done b { color: var(--muted); }
+.cx-guide .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cx-guide small { color: var(--muted); font-size: 12px; }

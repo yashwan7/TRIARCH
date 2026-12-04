@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { Ambulance, Building2, Crosshair, Droplet, Globe, Hospital, Layers, Maximize2, Minus, Pill, Plus, Siren } from "lucide-react";
@@ -12,12 +13,20 @@ export const KINDS = {
   blood: { label: "Blood banks", color: "#fb7185", Icon: Droplet },
   ambulance: { label: "Ambulances", color: "#fbbf24", Icon: Ambulance },
 };
-const svg = Object.fromEntries(
-  [...Object.entries(KINDS).map(([k, v]) => [k, v.Icon]), ["incident", Siren], ["building", Building2]].map(([k, I]) => [
-    k,
-    renderToStaticMarkup(<I strokeWidth={2.4} />),
-  ]),
-);
+// Marker icons are rendered once into SVG markup for Leaflet's HTML pins.
+function toMarkup(I) {
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  flushSync(() => root.render(<I strokeWidth={2.4} />));
+  const html = el.innerHTML;
+  root.unmount();
+  return html;
+}
+let svgCache;
+const icons = () =>
+  (svgCache ??= Object.fromEntries(
+    [...Object.entries(KINDS).map(([k, v]) => [k, v.Icon]), ["incident", Siren], ["building", Building2]].map(([k, I]) => [k, toMarkup(I)]),
+  ));
 
 const BUSY = new Set(["DISPATCHED", "EN ROUTE", "EN_ROUTE", "ON SCENE", "ON_SCENE", "TRANSPORTING", "ACCEPTED", "OFFLINE"]);
 export const unitState = (u) =>
@@ -29,7 +38,7 @@ function pinHtml(item, { selected, highlight, dim }) {
   if (highlight) cls.push("hl");
   if (dim) cls.push("dim");
   if (item.kind === "ambulance") cls.push("u-" + unitState(item));
-  return `<span class="${cls.join(" ")}" style="--c:${KINDS[item.kind].color}">${svg[item.kind]}</span>`;
+  return `<span class="${cls.join(" ")}" style="--c:${KINDS[item.kind].color}">${icons()[item.kind]}</span>`;
 }
 
 const tileURL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -116,7 +125,7 @@ export default function CommandMap({ data, layers, setLayers, visible, selected,
       title: anchor.label,
       icon: L.divIcon({
         className: "cx-divicon",
-        html: `<span class="cx-anchor ${inc ? "inc" : ""}">${svg[inc ? "incident" : "building"]}</span>`,
+        html: `<span class="cx-anchor ${inc ? "inc" : ""}">${icons()[inc ? "incident" : "building"]}</span>`,
         iconSize: [40, 40],
         iconAnchor: [20, 20],
       }),

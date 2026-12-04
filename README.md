@@ -37,6 +37,8 @@ After initial setup run the following commands. The test requirements include de
 PYTHONPATH=. .venv/bin/python -m pytest --import-mode=importlib -q backend/merge_engine/test_merge_engine.py tests
 npm --prefix dashboard run lint
 npm --prefix dashboard run build
+node --test dashboard/tests/consoleState.test.mjs
+make -C tests/nxp-connectivity test
 ```
 
 For frontend development run the gateway and use `npm --prefix dashboard run dev` in another terminal. The gateway serves the production build. See the [browser checks](docs/CONSOLE_QA.md).

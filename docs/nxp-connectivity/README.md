@@ -2,7 +2,7 @@
 
 Scope: the FRDM-MCXN236 side only. It covers the request parser, the fixed-point inference interface, a disabled model stub and host tests. The UNO Q host driver, feature capture, training, API, dashboard and TFT are owned elsewhere (see [DEMO_PLAN](../DEMO_PLAN.md)).
 
-**Status (2026-12-04):** The portable core passes the host suite. The SDK board build has not run yet because this session had no Linux ARM toolchain (see *Build and resource use*). Nothing has been flashed. No model is enabled. Every request answers `model_unavailable` or `insufficient`.
+**Status (2026-12-04):** The portable core passes the host suite and the SDK board build links (see *Build and resource use*). Nothing has been flashed. No model is enabled. Every request answers `model_unavailable` or `insufficient`.
 
 ## Files
 
@@ -107,9 +107,7 @@ arm-none-eabi-size -A .triarch/nxp-connectivity/triarch_nxp_connectivity.elf
 arm-none-eabi-readelf -lW .triarch/nxp-connectivity/triarch_nxp_connectivity.elf  # load segment must be 0x20000000
 ```
 
-**Not yet run.** Flash and SRAM use have **not been measured**. The heartbeat ran with `arm-gnu-toolchain-14.2.rel1-darwin-arm64` and `~/mcuxpresso/SDK_MCXN236` on the Mac, which this session could not execute. The calls `LPUART_TransferCreateHandle`, `LPUART_TransferStartRingBuffer`, `LPUART_TransferReceiveNonBlocking` and `SysTick_Config` are standard SDK/CMSIS APIs, but they are unverified against this SDK version until the build runs.
-
-The image is SRAM-only like the heartbeat, so flash use is 0 by design. A flash variant is out of scope until requested.
+**Measured build (Dec 4, 2026, built on the owner's Mac by Codex in the `unoq-gateway` worktree):** `arm-gnu-toolchain-14.2.rel1-darwin-arm64` (GCC 14.2.1) against `~/mcuxpresso/SDK_MCXN236`. `arm-none-eabi-size -A` gives `.text` 16,308 B, `.data` 96 B, `.bss` 1,408 B and `.ARM.exidx` 8 B. One load segment at `0x20000000` holds 0x401c B file and 0x45a0 B (17,824 B) in memory. That is 17.4 KiB of the 128 KiB SRAM, plus the 4 KiB stack reserved by `sram.ld`. Flash use is 0 because the image is SRAM-only, like the heartbeat. A flash variant is out of scope until requested. The SDK calls `LPUART_TransferCreateHandle`, `LPUART_TransferStartRingBuffer`, `LPUART_TransferReceiveNonBlocking` and `SysTick_Config` compiled and linked against this SDK.
 
 Cycle counts: configure with `-DTRIARCH_LINK_DIAG=ON`. After each result the board then prints `TRIARCH-NXPDIAG/1 infer_cycles <n>` from the DWT counter. This needs the physical board, so it is **pending**. With no model, the number only measures the stub.
 
@@ -137,7 +135,6 @@ Cycle counts: configure with `-DTRIARCH_LINK_DIAG=ON`. After each result the boa
 
 ## Physical checks still pending
 
-- SDK build with the real toolchain, plus `arm-none-eabi-size` and SRAM map figures
 - Heartbeat unchanged on the board, and continuity monitor still passes
 - Request/response, replay, missing input, unplug/reconnect and reset over the MCU-Link VCOM, then through the powered hub from the UNO Q
 - DWT cycle counts for parse and inference (stub now; real only with an approved model)

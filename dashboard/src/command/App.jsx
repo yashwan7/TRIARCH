@@ -1,13 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ChevronRight, FlaskConical, Leaf, Map as MapIcon, MapPin, Monitor, Play, Radio, ShieldCheck,
-  Siren, Sparkles, Wifi, WifiOff, Wind, Building2, Cpu,
+  Siren, Sparkles, Wifi, WifiOff, Wind, Building2, Cpu, BookOpen,
 } from "lucide-react";
 import { api, demo, mode } from "./api";
 import { useGateway } from "./useGateway";
 import { Dialog, Loading, Logo, ToastProvider, useToast } from "./ui";
 import { ago } from "./format";
 import CityCommand from "./views/CityCommand";
+import DemoGuide from "./DemoGuide";
 import "./theme.css";
 import "./city.css";
 import "./map/map.css";
@@ -43,6 +44,7 @@ function Shell() {
   const [view, setView] = useState(route);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState("");
+  const [guideDone, setGuideDone] = useState(() => new Set());
   const guard = useRef(false);
 
   useEffect(() => {
@@ -188,6 +190,10 @@ function Shell() {
               <FlaskConical />
               {demo ? "Simulation" : "Device mode"}
             </a>
+            <button className="btn-sm hide-sm" onClick={() => setDialog("guide")} title="Five-minute demo guide">
+              <BookOpen />
+              Guide
+            </button>
             {demo && (
               <button className="btn-sm" onClick={() => setDialog("drill")}>
                 <Play />
@@ -260,6 +266,11 @@ function Shell() {
               Confirm SOS
             </button>
           </div>
+        </Dialog>
+      )}
+      {dialog === "guide" && (
+        <Dialog title="Five-minute demo guide" onClose={() => setDialog("")}>
+          <DemoGuide go={go} act={act} busy={busy} close={() => setDialog("")} done={guideDone} setDone={setGuideDone} />
         </Dialog>
       )}
       {dialog === "drill" && (
