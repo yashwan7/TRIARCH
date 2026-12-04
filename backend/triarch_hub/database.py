@@ -38,9 +38,23 @@ CREATE TABLE IF NOT EXISTS response_incidents(
     capsule_record_hash TEXT
 );
 CREATE INDEX IF NOT EXISTS response_incidents_opened ON response_incidents(opened_at DESC,id);
+CREATE INDEX IF NOT EXISTS telemetry_by_node ON breathenet_telemetry(node,id);
+CREATE INDEX IF NOT EXISTS telemetry_by_ts ON breathenet_telemetry(ts);
+CREATE INDEX IF NOT EXISTS readings_by_kind ON readings(kind,id);
+CREATE TABLE IF NOT EXISTS pharmacy_stock(
+    pharmacy_id TEXT NOT NULL,
+    item TEXT NOT NULL,
+    category TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK(quantity >= 0),
+    unit TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('demo','reported')),
+    reported_at REAL NOT NULL,
+    PRIMARY KEY(pharmacy_id,item)
+);
+CREATE INDEX IF NOT EXISTS pharmacy_stock_by_category ON pharmacy_stock(category);
 CREATE VIEW IF NOT EXISTS events AS SELECT id,ts,kind,node,record_hash FROM readings WHERE kind!='sample';
 """
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _initialized = set()
 
 

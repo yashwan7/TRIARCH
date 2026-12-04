@@ -34,6 +34,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import ward from "./room.svg";
+import "./triarch.css";
+import "./station.css";
 const Engineering = lazy(() => import("./Engineering"));
 const params = new URLSearchParams(location.search);
 const demo = params.get("mode") === "demo",

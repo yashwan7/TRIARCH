@@ -1,4 +1,5 @@
 import hmac
+import json
 import os
 import re
 import time
@@ -13,7 +14,7 @@ from backend.merge_engine.engine import merge_engine
 from backend.merge_engine.models import CaseCapsule
 from backend.merge_engine.prompt_engine import calculate_clinical_metrics
 
-from . import carbon, copilot, incident_archive, incidents, station
+from . import carbon, copilot, incident_archive, incidents, resources, station
 from .breathenet_engine import CRITICAL, N1, N2, evaluate, fresh, public_room
 from .database import append, rows, session, verify
 from .security import canonical_json, compute_hmac
@@ -790,3 +791,131 @@ def continuity_status(response: Response):
 
     response.headers["Cache-Control"] = "no-store"
     return status()
+
+
+# --- City Command resource directory ---------------------------------------
+
+
+class StockItem(Model):
+    item: str = Field(min_length=1, max_length=80)
+    category: Literal["general", "emergency", "oxygen", "first_aid", "burn_care"]
+    quantity: int = Field(ge=0, le=100000, strict=True)
+    unit: str = Field(min_length=1, max_length=20)
+
+
+class StockReport(Model):
+    items: list[StockItem] = Field(min_length=1, max_length=50)
+
+
+class BloodRequest(Model):
+    bank_id: str = Field(min_length=1, max_length=40)
+    blood_group: Literal["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"]
+    component: Literal["PRBC", "WHOLE_BLOOD", "FFP", "PLATELETS"] = "PRBC"
+    units: int = Field(ge=1, le=6, strict=True)
+
+
+@router.get("/resources")
+def city_resources(response: Response, demo: bool = False):
+    """Hospitals, pharmacies, blood banks and ambulances around the open SOS or building."""
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo) as (db, s):
+        return resources.directory(db, s, demo)
+
+
+@router.post("/resources/pharmacies/{pharmacy_id}/stock")
+async def pharmacy_stock(pharmacy_id: str, body: StockReport, demo: bool = False):
+    """Stock feed for a directory pharmacy. Values are stored as 'reported' with their time."""
+    from backend.merge_engine.service import broadcast_ws
+
+    with session(demo) as (db, _s):
+        at = resources.report_stock(db, pharmacy_id, [i.model_dump() for i in body.items])
+    if at is None:
+        raise HTTPException(404, "Unknown pharmacy.")
+    await broadcast_ws("RESOURCE_UPDATE", {"pharmacy_id": pharmacy_id, "demo": demo})
+    return {"pharmacy_id": pharmacy_id, "reported_at": at, "items": len(body.items)}
+
+
+@router.post("/resources/blood/request")
+async def blood_request(body: BloodRequest, demo: bool = False):
+    """Raise a blood request through the simulated blood bank network (simulation only)."""
+    from backend.merge_engine.blood_bank_engine import process_blood_bank_action
+    from backend.merge_engine.models import BloodBankActionRequest
+    from backend.merge_engine.service import broadcast_ws
+
+    if not demo:
+        raise HTTPException(
+            409,
+            "No blood bank network is connected to this gateway. Call the blood bank directly.",
+        )
+    banks = {b.bank_id: b.name for b in get_blood_bank_state().facilities}
+    if body.bank_id not in banks:
+        raise HTTPException(404, "Unknown blood bank.")
+    with session(demo) as (db, s):
+        inc = s["incident"]
+        patient = inc["capsule"]["patient_id"] if inc else None
+        state = process_blood_bank_action(
+            BloodBankActionRequest(
+                action="CREATE_REQUEST",
+                bank_id=body.bank_id,
+                abo=body.blood_group.rstrip("+-"),
+                rh="NEGATIVE" if body.blood_group.endswith("-") else "POSITIVE",
+                component_type=body.component,
+                units_requested=body.units,
+                patient_id=patient or "DRILL",
+                patient_name_or_alias="TRIARCH drill" + (" · " + patient if patient else ""),
+                destination_facility="TRIARCH Room A (simulation)",
+                clinical_indication="Simulation request from City Command.",
+            )
+        )
+        order = state.requests[0]
+        record = append(
+            db,
+            "blood_request",
+            {**body.model_dump(), "request_id": order.request_id, "incident": patient},
+        )
+    await broadcast_ws("BLOODBANK_UPDATE", {"request_id": order.request_id})
+    return {
+        "request_id": order.request_id,
+        "status": order.status,
+        "bank": banks[body.bank_id],
+        "record_hash": record,
+        "simulation": True,
+    }
+
+
+@router.get("/breathenet/history")
+def breathenet_history(response: Response, demo: bool = False, limit: int = 180):
+    """Stored room samples for trend charts, oldest first. Only recorded samples are returned."""
+    response.headers["Cache-Control"] = "no-store"
+    limit = max(10, min(limit, 720))
+    keys = {
+        N1: ("temp_c", "rh_pct", "mq135", "flame"),
+        N2: ("sound_rms", "mq3", "current_a", "voltage_v", "fan_actual", "dc", "meter_ok"),
+    }
+    with session(demo, False) as (db, _s):
+        raw = rows(
+            db,
+            "SELECT ts,node,score,hazard_state,snapshot FROM breathenet_telemetry ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+    out, seen = [], set()
+    for r in reversed(raw):
+        if r["ts"] in seen:
+            continue
+        seen.add(r["ts"])
+        try:
+            snap = json.loads(r["snapshot"])
+        except (TypeError, ValueError):
+            continue
+        point = {"ts": r["ts"], "node": r["node"], "score": r["score"], "hazard": r["hazard_state"]}
+        for node, fields in keys.items():
+            values = snap.get(node) or {}
+            for f in fields:
+                point[f] = values.get(f)
+        v, a = point.pop("voltage_v"), point.pop("current_a")
+        valid = point.pop("dc") and point.pop("meter_ok", None)
+        point.pop("meter_ok", None)
+        # Same rule as the energy view: only a validated DC voltage/current pair is power.
+        point["power_w"] = round(v * a, 4) if valid and v is not None and a is not None else None
+        out.append(point)
+    return {"source": "simulated" if demo else "hardware", "points": out}
