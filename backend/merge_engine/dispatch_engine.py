@@ -342,7 +342,7 @@ class DispatchCoordinator:
             "status": "OFFERING", # 'UNASSIGNED' | 'OFFERING' | 'ASSIGNED' | 'ESCALATED'
             "assigned_ambulance_id": None,
             "assigned_at": None,
-            "recommended_hospital_id": "HOSP-STJOHNS"
+            "recommended_hospital_id": "HOSP-ST-JOHNS"
         }
 
         # Active Offers: Dict of offer_id -> offer dict
@@ -726,7 +726,7 @@ class DispatchCoordinator:
             "status": "OFFERING",
             "assigned_ambulance_id": None,
             "assigned_at": None,
-            "recommended_hospital_id": "HOSP-STJOHNS"
+            "recommended_hospital_id": "HOSP-ST-JOHNS"
         }
         self.offer_group_index = 0
         self._record_audit(

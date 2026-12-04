@@ -62,7 +62,9 @@ setup_telemetry(app)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    # Comma-separated extra origins for a separately hosted dashboard. Keep the gateway on loopback.
+    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"]
+    + [o.strip() for o in os.getenv("TRIARCH_CORS_ORIGINS", "").split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

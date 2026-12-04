@@ -12,9 +12,10 @@ Install Python 3.11 and Node 22.12+ with npm. The first setup downloads dependen
 
 | Open | What to try |
 |---|---|
-| [Ward overview](http://127.0.0.1:8000/) | Device mode opens by default. Missing measurements display a dash. Select All sensors for the complete inventory. |
-| [Simulation](http://127.0.0.1:8000/?mode=demo) | Run a labelled drill without hardware. Raise SOS, acknowledge it, confirm a room check, then export the JSON report from Response. |
-| [Energy](http://127.0.0.1:8000/?mode=demo#energy) | Expand the simulated fan comparison. Inspect both period IDs, measured coverage and the signed difference. |
+| [TRIARCH Command](http://127.0.0.1:8000/?mode=demo) | City map with hospitals, pharmacies, blood banks and ambulances, plus BreatheNet, Response, Carbon, Ledger and Copilot. See the [console guide](docs/COMMAND_CONSOLE.md). |
+| [Ward overview](http://127.0.0.1:8000/?classic=1) | Device mode opens by default. Missing measurements display a dash. Select All sensors for the complete inventory. |
+| [Simulation](http://127.0.0.1:8000/?classic=1&mode=demo) | Run a labelled drill without hardware. Raise SOS, acknowledge it, confirm a room check, then export the JSON report from Response. |
+| [Energy](http://127.0.0.1:8000/?classic=1&mode=demo#energy) | Expand the simulated fan comparison. Inspect both period IDs, measured coverage and the signed difference. |
 | [Compact display](http://127.0.0.1:8000/kiosk) | Browser layout for a small screen. The physical touch panel still needs electrical validation and a driver. |
 
 The browser assets, rules and SQLite history run locally after setup. Keep this unauthenticated prototype on loopback. Use fictional drills. Clinical care, certified alarms and real emergency dispatch remain outside the prototype. Physical controls are held.

@@ -54,6 +54,8 @@ import {
   stamp,
 } from "./consoleState.js";
 import ward from "./room.svg";
+import "./triarch.css";
+import "./station.css";
 
 const Engineering = lazy(() => import("./Engineering"));
 const params = new URLSearchParams(location.search);
@@ -1364,8 +1366,9 @@ function Console() {
       fail("");
     };
   const props = { d, active, go, show: openModal, open, act, disabled, lost };
+  // "/" is the TRIARCH Command console; stay inside the hospital console with classic=1.
   const switchURL =
-    location.pathname + "?mode=" + (demo ? "live" : "demo") + "#" + tab;
+    location.pathname + (kiosk ? "?" : "?classic=1&") + "mode=" + (demo ? "live" : "demo") + "#" + tab;
   const contSummary = continuitySummary(continuity, { demo, lost });
 
   const notice = error && (
@@ -1449,12 +1452,12 @@ function Console() {
           </a>
           <a
             className="button"
-            href={(kiosk ? "/" : "/kiosk") + "?mode=" + mode}
+            href={(kiosk ? "/?classic=1&" : "/kiosk?") + "mode=" + mode}
           >
             <Monitor aria-hidden="true" />
             {kiosk ? "Full console" : "Compact display"}
           </a>
-          <a className="button" href="/?mode=demo&tools=1">
+          <a className="button" href="/?classic=1&mode=demo&tools=1">
             Engineering simulation
           </a>
         </div>
@@ -1652,7 +1655,7 @@ function Console() {
         </header>
         <main id="main-content" tabIndex={-1} className="wrap">
           {demo && liveSOS && (
-            <a className="callout emergency" href="/?mode=live#response">
+            <a className="callout emergency" href="/?classic=1&mode=live#response">
               <span>
                 <Siren aria-hidden="true" /> A device SOS is active. Open device
                 response.
@@ -1758,7 +1761,7 @@ function Console() {
                     Drill
                   </button>
                 )}
-                <a className="button" href={"/?mode=" + mode + "#response"}>
+                <a className="button" href={"/?classic=1&mode=" + mode + "#response"}>
                   History
                 </a>
               </div>
@@ -1833,6 +1836,10 @@ function Console() {
               <Monitor aria-hidden="true" />
               <span>Compact kiosk</span>
             </a>
+            <a className="sideLink" href={"/?mode=" + mode}>
+              <LayoutDashboard aria-hidden="true" />
+              <span>TRIARCH Command</span>
+            </a>
           </div>
           <div className="sideFoot">
             <div className="sideCard">
@@ -1881,7 +1888,7 @@ function Console() {
         </header>
         <main id="main-content" tabIndex={-1} className="wrap">
           {demo && liveSOS && (
-            <a className="callout emergency" href="/?mode=live#response">
+            <a className="callout emergency" href="/?classic=1&mode=live#response">
               <span>
                 <Siren aria-hidden="true" /> A device SOS is active. Open device
                 response.
@@ -1970,7 +1977,7 @@ export default function App() {
   if (demo && params.get("tools") === "1")
     return (
       <Suspense fallback={<p>Opening engineering tools…</p>}>
-        <a className="backConsole" href="/?mode=demo">
+        <a className="backConsole" href="/?classic=1&mode=demo">
           Return to hospital console · Engineering simulation
         </a>
         <Engineering />
