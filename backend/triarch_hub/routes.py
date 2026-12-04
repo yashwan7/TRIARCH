@@ -13,7 +13,7 @@ from backend.merge_engine.engine import merge_engine
 from backend.merge_engine.models import CaseCapsule
 from backend.merge_engine.prompt_engine import calculate_clinical_metrics
 
-from . import carbon, copilot, incident_archive, incidents
+from . import station, carbon, copilot, incident_archive, incidents
 from .breathenet_engine import CRITICAL, N1, N2, evaluate, public_room
 from .database import append, rows, session, verify
 from .security import canonical_json, compute_hmac
@@ -42,29 +42,38 @@ ADC = Annotated[float, Field(ge=0, le=4095)]
 class Common(Model):
     ready: bool = True
     queue: int = Field(0, ge=0, le=200)
-    sos: bool = False
+    sos: bool | None = None
 
 
 class Air(Common):
     mq135: ADC
-    mq135_base: ADC = 0
+    mq135_base: ADC | None = None
     temp_c: float | None = Field(None, ge=-50, le=100)
     rh_pct: float | None = Field(None, ge=0, le=100)
-    flame: bool = False
-    ldr_pct: float = Field(0, ge=0, le=100)
+    flame: bool | None = None
+    ldr_pct: float | None = Field(None, ge=0, le=100)
     servo_actual: int | None = Field(None, ge=0, le=90)
     uid: str | None = Field(None, max_length=32)
 
 
 class Load(Common):
-    mq3: ADC
+    # Context and maintenance channels do not enter the room score.
+    motion: bool | None = None
+    obstacle: bool | None = None
+    distance_cm: float | None = Field(None, ge=0)
+    water_detected: bool | None = None
+    water_raw: ADC | None = None
+    soil_raw: ADC | None = None
+    soil_pct: float | None = Field(None, ge=0, le=100)
+    mq7_raw: ADC | None = None
+    mq3: ADC | None = None
     mq3_base: ADC = 0
-    sound_rms: ADC = 0
-    sound_rms_base: ADC = 0
+    sound_rms: ADC | None = None
+    sound_rms_base: ADC | None = None
     current_a: float | None = Field(None, ge=0, le=100)
-    voltage_v: float = Field(230, gt=0, le=250)
+    voltage_v: float | None = Field(None, gt=0, le=250)
     dc: bool = False
-    meter_ok: bool = True
+    meter_ok: bool = False
     fan_actual: bool | None = None
     lat: float | None = Field(None, ge=-90, le=90)
     lng: float | None = Field(None, ge=-180, le=180)
@@ -192,6 +201,8 @@ def accept(db, s, packet):
         )
     except ValidationError as e:
         return 422, str(e)
+    if node == N2 and not ("sound_rms" in data or data.get("sos") or any(k in p for k in ("mq3","motion","obstacle","distance_cm","water_detected","water_raw","soil_pct","soil_raw","mq7_raw","current_a","fan_actual","lat","lng")) or data.get("ready") is False):
+        return 422, "Send a reading, SOS or explicit unready status"
     if node == N2 and ("lat" in data) != ("lng" in data):
         return 422, "Send coordinates together"
     if data.get("gps_fix") == "GPS" and "lat" not in data:
@@ -233,9 +244,9 @@ def accept(db, s, packet):
 
 
 async def restore():
-    with session(True) as (db, state):
-        incident_archive.restore_active(db, state["incident"])
     for demo in (False, True):
+        with session(demo) as (db, state):
+            incident_archive.restore_active(db, state["incident"])
         with session(demo, False) as (_, s):
             incidents.publish(s)
             if not s["incident"] and s.get("closed_id"):
@@ -386,6 +397,7 @@ def calibrate(demo: bool = False):
         s["base"] = {
             k: s["nodes"][node][k]
             for k, node in [("mq135", N1), ("mq3", N2), ("sound_rms", N2)]
+            if k in s["nodes"][node]
         }
         append(db, "calibrated", s["base"])
         return s["base"]
@@ -433,7 +445,8 @@ def simulate(db, s, scenario, cycles, buffer=None):
             "mq3_base": 125,
             "sound_rms": 44,
             "sound_rms_base": 40,
-            "current_a": round(0.16 + 0.17 * cmd["fan_relay"] + 0.003 * (step % 7), 3),
+            "current_a": 0.08 if cmd["fan_relay"] else 0,
+            "voltage_v": 12, "dc": True, "meter_ok": True,
             "fan_actual": bool(cmd["fan_relay"]),
         }
         for n, p in [(N1, air), (N2, load)]:
@@ -513,6 +526,7 @@ def start(body: Run, demo: bool = False):
     with session(demo) as (db, s):
         if db.execute("SELECT 1 FROM runs WHERE stop IS NULL").fetchone():
             raise HTTPException(409, "Stop the open run first.")
+        s.pop("meter", None)
         db.execute("INSERT INTO runs VALUES(NULL,?,?,NULL)", (body.mode, time.time()))
         append(db, "run_started", body.model_dump())
         return carbon.compare(db)[0]
@@ -525,6 +539,7 @@ def stop(demo: bool = False):
             "UPDATE runs SET stop=? WHERE stop IS NULL", (time.time(),)
         ).rowcount:
             raise HTTPException(409, "No open run.")
+        s.pop("meter", None)
         append(db, "run_stopped", {})
         return carbon.compare(db)[0]
 
@@ -593,9 +608,8 @@ async def assign(body: Assign, demo: bool = False):
             raise HTTPException(409, "The incident changed during assignment.")
         s["assigned"] = body.ambulance_id
         append(db, "demo_unit_assigned", body.model_dump())
-        if demo:
-            assigned_at = result["state"]["active_emergency"]["assigned_at"]
-            incident_archive.record_transition(db, active, "unit_assigned", assigned_at)
+        assigned_at = result["state"]["active_emergency"]["assigned_at"]
+        incident_archive.record_transition(db, active, "unit_assigned", assigned_at)
     return result
 
 
@@ -612,9 +626,7 @@ async def delay(body: Delay, demo: bool = False):
 
 @router.get("/response/incidents")
 def response_incidents(demo: bool = False) -> list[incident_archive.IncidentSummary]:
-    if not demo:
-        raise HTTPException(404, "The incident archive is available in demo mode.")
-    with session(demo=True, write=False) as (db, _):
+    with session(demo=demo, write=False) as (db, _):
         return incident_archive.list_incidents(db)
 
 
@@ -622,9 +634,9 @@ def response_incidents(demo: bool = False) -> list[incident_archive.IncidentSumm
 def incident_report(
     incident_id: str, response: Response, demo: bool = False
 ) -> incident_archive.IncidentReport:
-    if not demo or not re.fullmatch(r"SOS-[0-9a-f]{10}", incident_id):
+    if not re.fullmatch(r"SOS-[0-9a-f]{10}", incident_id):
         raise HTTPException(404, "Incident report not found.")
-    with session(demo=True, write=False) as (db, state):
+    with session(demo=demo, write=False) as (db, state):
         report = incident_archive.get_report(db, state, incident_id)
     if report is None:
         raise HTTPException(404, "Incident report not found.")
@@ -633,6 +645,40 @@ def incident_report(
     )
     response.headers["Cache-Control"] = "no-store"
     return report
+
+
+@router.get("/station")
+def hospital_station(response: Response, demo: bool = False):
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo, False) as (db, state):
+        return station.snapshot(db, state)
+
+
+class RoomCheck(Model):
+    checked: Literal[True]
+
+
+async def transition(incident_id, demo, resolve):
+    with session(demo) as (db, s):
+        inc = s.get("incident")
+        if not inc or inc["capsule"]["patient_id"] != incident_id:
+            raise HTTPException(409, "This incident is no longer active. Refresh the room.")
+        before = deepcopy(inc)
+        incidents.respond(db, s, resolve, "local console")
+        row = db.execute("SELECT * FROM response_incidents WHERE id=?", (incident_id,)).fetchone()
+        result = incident_archive.summarize(row)
+    await notify(demo, s["hazard_state"], before)
+    return result
+
+
+@router.post("/response/incidents/{incident_id}/acknowledge")
+async def acknowledge(incident_id: str, demo: bool = False):
+    return await transition(incident_id, demo, False)
+
+
+@router.post("/response/incidents/{incident_id}/resolve")
+async def resolve(incident_id: str, body: RoomCheck, demo: bool = False):
+    return await transition(incident_id, demo, True)
 
 
 @router.get("/overview")

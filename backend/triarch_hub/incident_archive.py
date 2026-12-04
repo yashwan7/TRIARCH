@@ -1,4 +1,4 @@
-"""Demo incident history and the version 1 report projection."""
+"""Mode-isolated incident history and the version 1 report projection."""
 
 import json
 import logging
@@ -33,7 +33,7 @@ OPENING_LABELS = {
 }
 TRANSITIONS = {
     "unit_assigned": ("assigned_at", "Demo ambulance assigned"),
-    "acknowledged": ("acknowledged_at", "Warden acknowledged"),
+    "acknowledged": ("acknowledged_at", "Staff acknowledged"),
     "resolved": ("closed_at", "Alarm cleared"),
 }
 
@@ -85,7 +85,7 @@ def record_capsule(db, incident, record_hash):
 
 
 def restore_active(db, incident):
-    """Recover available facts from a demo incident opened before the archive."""
+    """Recover available facts from an incident opened before the archive."""
     if (
         not incident
         or db.execute(

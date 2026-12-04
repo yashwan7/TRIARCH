@@ -49,12 +49,19 @@ def evaluate(s, node, p, ts):
     s["nodes"][node] = dict(ts=ts, **p)
     samples = {k: v for k, v in s["nodes"].items() if abs(ts - v["ts"]) <= 15}
     data = {k: v for sample in samples.values() for k, v in sample.items()}
-    score, hazard, penalties = score_room(data, s["base"])
+    # A raw gas count without a reference is not evidence of excess exposure.
+    calibrated = dict(data)
+    for channel in ("mq135", "mq3", "sound_rms"):
+        if channel not in s["base"] and channel + "_base" not in data:
+            calibrated.pop(channel, None)
+    score, hazard, penalties = score_room(calibrated, s["base"])
     ready = (
         len(samples) == 2
         and all(v.get("ready", True) for v in samples.values())
         and data.get("temp_c") is not None
         and data.get("rh_pct") is not None
+        and data.get("flame") is not None
+        and "sound_rms" in calibrated and "mq135" in calibrated
     )
     if not ready and hazard not in CRITICAL:
         score, hazard = (
@@ -71,7 +78,7 @@ def evaluate(s, node, p, ts):
     )
     cmd = s["cmd"]
     # Two samples from the implicated sensor, not the other node echoing its old value.
-    voc_spike = data.get("mq3", 0) - s["base"].get("mq3", data.get("mq3_base", 0)) > 500
+    voc_spike = calibrated.get("mq3", 0) - s["base"].get("mq3", data.get("mq3_base", 0)) > 500
     cause = (
         N1
         if hazard == "CRITICAL_FIRE" or (not voc_spike and penalties["air"] >= 45)
@@ -106,7 +113,7 @@ def evaluate(s, node, p, ts):
                 cmd["fan_relay"] = 0
             if data.get("ldr_pct", 0) >= 60:
                 cmd["servo_angle"] = 90
-            elif data.get("ldr_pct", 0) < 30:
+            elif data.get("ldr_pct", 100) < 30:
                 cmd["servo_angle"] = 0
     return (
         "PANIC_BUTTON"
@@ -124,4 +131,7 @@ def public_room(s):
         if not (active and s["hazard_state"] in CRITICAL):
             result.update(score=None, hazard_state="STALE")
         result["cmd"] = {**s["cmd"], "hold": True}
+    # Physical commands stay inhibited until the hardware and command path are validated.
+    if s["source"] != "simulated":
+        result["cmd"] = {**result["cmd"], "hold": True}
     return result

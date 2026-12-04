@@ -42,29 +42,35 @@ def measure(db, s, p, ts):
     if (
         p.get("current_a") is None
         or not p.get("ready", True)
-        or not p.get("meter_ok", True)
+        or not p.get("meter_ok")
+        or p.get("dc") is not True
+        or p.get("voltage_v") is None
     ):
         s.pop("meter", None)
         return
-    voltage = p.get("voltage_v", 230)
-    watts = voltage * p["current_a"] * (1 if p.get("dc") else 0.92)
+    watts = p["voltage_v"] * p["current_a"]
     s["meter"] = dict(
         ts=ts,
         power_w=watts,
+        verified_dc=True,
         score=s["score"],
         mitigating=bool(
             p.get("fan_actual")
             or s["nodes"].get("node_breathe_1", {}).get("servo_actual")
         ),
     )
-    if not previous or not 0 < ts - previous["ts"] <= 15:
+    if not previous or not previous.get("verified_dc") or not 0 < ts - previous["ts"] <= 15:
         return
     dt = ts - previous["ts"]
     run = db.execute("SELECT id,mode FROM runs WHERE stop IS NULL").fetchone()
+    # Separate validated intervals from legacy AC estimates. Never backfill missing time.
+    if not run or previous["ts"] >= db.execute("SELECT start FROM runs WHERE id=?", (run[0],)).fetchone()[0] or s["source"] == "simulated":
+        db.execute("INSERT INTO dc_intervals(ts,run_id,seconds,wh) VALUES(?,?,?,?)",
+                   (ts, run[0] if run else None, dt, watts * dt / 3600))
     ref = baseline(db)
     saved = (
         0
-        if run and run["mode"] == "baseline"
+        if (run and run["mode"] == "baseline") or (ref is None and s["source"] != "simulated")
         else max(0, (BASE if ref is None else ref) - watts) * dt / 3600000
     )
     kg = saved * FACTOR
@@ -92,7 +98,7 @@ def measure(db, s, p, ts):
             hours,
         ),
     )
-    if kg:
+    if kg and s["source"] == "simulated":
         receipt(db, "MINT", kg * RATE * 0.7, "Building", "AVAILABLE")
         receipt(db, "NGO_SPLIT", kg * RATE * 0.3, "Resilience fund", "ALLOCATED")
 

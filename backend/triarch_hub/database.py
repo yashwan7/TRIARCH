@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS carbon_credits_ledger(id INTEGER PRIMARY KEY,ts REAL,
 CREATE UNIQUE INDEX IF NOT EXISTS one_receipt_per_hash ON carbon_credits_ledger(record_hash);
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,mode TEXT,start REAL,stop REAL);
 CREATE TABLE IF NOT EXISTS emissions(id INTEGER PRIMARY KEY,ts REAL,run_id INTEGER REFERENCES runs(id),power_w REAL,seconds REAL,kwh_used REAL,kwh_saved REAL,co2_avoided_kg REAL,derived_mitigation_hours REAL);
+CREATE TABLE IF NOT EXISTS dc_intervals(
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, run_id INTEGER REFERENCES runs(id),
+    seconds REAL NOT NULL, wh REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS by_dc_run ON dc_intervals(run_id);
 CREATE INDEX IF NOT EXISTS by_run ON emissions(run_id);
 CREATE TABLE IF NOT EXISTS factors(id TEXT PRIMARY KEY,value REAL);
 INSERT OR IGNORE INTO factors VALUES('elec_in_grid_2024',0.716);
@@ -35,7 +40,7 @@ CREATE TABLE IF NOT EXISTS response_incidents(
 CREATE INDEX IF NOT EXISTS response_incidents_opened ON response_incidents(opened_at DESC,id);
 CREATE VIEW IF NOT EXISTS events AS SELECT id,ts,kind,node,record_hash FROM readings WHERE kind!='sample';
 """
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _initialized = set()
 
 
