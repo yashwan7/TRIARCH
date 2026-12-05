@@ -56,6 +56,7 @@ import {
 } from "./consoleState.js";
 import ward from "./room.svg";
 import PatientVoicePanel from "./lang/PatientVoicePanel";
+import StaffReplyPanel from "./lang/StaffReplyPanel";
 import "./triarch.css";
 import "./station.css";
 
@@ -742,6 +743,7 @@ function Report({ id, revision, lost }) {
 function ResponsePage({ d, active, open, show, act, disabled, lost }) {
   const [filter, set] = useState("all");
   const [patientLang, setPatientLang] = useState("kn-IN");
+  const [msgRev, setMsgRev] = useState(0);
   return (
     <div className="layout">
       <Box title="Current response" icon={BellRing} historical={lost}>
@@ -865,6 +867,15 @@ function ResponsePage({ d, active, open, show, act, disabled, lost }) {
           activeIncidentId={active?.id || null}
           lang={patientLang}
           onLangChange={setPatientLang}
+          onMessageSaved={() => setMsgRev((n) => n + 1)}
+        />
+      </Box>
+      <Box title="Staff reply & translation" icon={Languages} historical={lost}>
+        <StaffReplyPanel
+          activeIncidentId={active?.id || null}
+          lang={patientLang}
+          onLangChange={setPatientLang}
+          refreshSignal={msgRev}
         />
       </Box>
     </div>

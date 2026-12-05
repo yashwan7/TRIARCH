@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Ambulance, BadgeCheck, Check, ClipboardList, Download, Droplet, FileText, History, Hospital, Languages, MapPin, ShieldCheck, Siren, Timer, Truck } from "lucide-react";
 import { Badge, Card, Dialog, Empty, Loading, Row, Seg, Source, Stat } from "../ui";
 import PatientVoicePanel from "../../lang/PatientVoicePanel";
+import StaffReplyPanel from "../../lang/StaffReplyPanel";
 import { api, apiUrl, demo } from "../api";
 import { duration, km, num, reason, shortHash, stamp, words } from "../format";
 import { unitState } from "../map/CommandMap";
@@ -82,6 +83,7 @@ export default function Response({ st, ov, res, act, busy, go }) {
   const [open, setOpen] = useState(null);
   const [confirm, setConfirm] = useState(false);
   const [patientLang, setPatientLang] = useState("kn-IN");
+  const [msgRev, setMsgRev] = useState(0);
   const active = st.incidents.find((x) => x.id === st.active_id);
   const room = ov.room;
   const revision = (active?.status || "") + (st.flags || []).join() + st.acknowledged_at;
@@ -222,6 +224,15 @@ export default function Response({ st, ov, res, act, busy, go }) {
             activeIncidentId={active?.id || null}
             lang={patientLang}
             onLangChange={setPatientLang}
+            onMessageSaved={() => setMsgRev((n) => n + 1)}
+          />
+        </Card>
+        <Card title="Staff reply & translation" icon={Languages}>
+          <StaffReplyPanel
+            activeIncidentId={active?.id || null}
+            lang={patientLang}
+            onLangChange={setPatientLang}
+            refreshSignal={msgRev}
           />
         </Card>
       </div>
