@@ -13,7 +13,16 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
 DB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
-DB_PATH = os.path.join(DB_DIR, "kshitij_clinical.db")
+# Vercel's function bundle is read-only. The local gateway keeps its checked-in
+# demo database location, while the serverless demo uses the writable /tmp
+# volume (ephemeral by design). A durable deployment should provide an external
+# database or explicitly set TRIARCH_CDC_DB.
+if os.getenv("TRIARCH_CDC_DB"):
+    DB_PATH = os.environ["TRIARCH_CDC_DB"]
+elif os.getenv("VERCEL") == "1":
+    DB_PATH = "/tmp/triarch/kshitij_clinical.db"
+else:
+    DB_PATH = os.path.join(DB_DIR, "kshitij_clinical.db")
 
 
 def get_iso_now() -> str:
