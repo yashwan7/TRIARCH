@@ -3,6 +3,7 @@ import { Ambulance, BadgeCheck, Check, ClipboardList, Download, Droplet, FileTex
 import { Badge, Card, Dialog, Empty, Loading, Row, Seg, Source, Stat } from "../ui";
 import PatientVoicePanel from "../../lang/PatientVoicePanel";
 import StaffReplyPanel from "../../lang/StaffReplyPanel";
+import TranslatedReportView from "../../lang/TranslatedReportView";
 import { api, apiUrl, demo } from "../api";
 import { duration, km, num, reason, shortHash, stamp, words } from "../format";
 import { unitState } from "../map/CommandMap";
@@ -70,7 +71,8 @@ function ReportView({ id, revision }) {
         <Row label="Local ledger">{words(report.integrity.ledger_status)}</Row>
         <Row label="Ledger head"><span className="mono">{shortHash(report.integrity.ledger_head_hash)}</span></Row>
       </div>
-      <a className="btn btn-primary" href={apiUrl("response/incidents/" + id + "/report")} download>
+      <TranslatedReportView incidentId={id} revision={revision} />
+      <a className="btn btn-primary tri-lang-noprint" href={apiUrl("response/incidents/" + id + "/report")} download>
         <Download />
         Download JSON report
       </a>

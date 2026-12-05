@@ -253,7 +253,7 @@
 }
 
 @media print {
-  body * {
+  body:has(.tri-lang-printable) * {
     visibility: hidden !important;
   }
   .tri-lang-printable,

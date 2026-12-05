@@ -57,6 +57,7 @@ import {
 import ward from "./room.svg";
 import PatientVoicePanel from "./lang/PatientVoicePanel";
 import StaffReplyPanel from "./lang/StaffReplyPanel";
+import TranslatedReportView from "./lang/TranslatedReportView";
 import "./triarch.css";
 import "./station.css";
 
@@ -728,8 +729,9 @@ function Report({ id, revision, lost }) {
         }
       />
       <Value label="Local ledger" value={r.integrity.ledger_status} />
+      <TranslatedReportView incidentId={id} revision={revision} />
       <a
-        className="button primary"
+        className="button primary tri-lang-noprint"
         download={"triarch-incident-" + id + ".json"}
         href={url("response/incidents/" + id + "/report")}
       >
