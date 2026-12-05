@@ -82,9 +82,16 @@ _initialized = set()
 
 @contextmanager
 def session(demo=False, write=True):
-    path = Path(
-        os.getenv("TRIARCH_DB", Path(__file__).resolve().parents[1] / "data/triarch.db")
-    )
+    configured_db = os.getenv("TRIARCH_DB")
+    if configured_db:
+        path = Path(configured_db)
+    elif os.getenv("VERCEL") == "1":
+        # Vercel functions cannot write to the deployed bundle. This database
+        # is intentionally ephemeral for the hosted demo; use an external
+        # database or TRIARCH_DB for durable operation.
+        path = Path("/tmp/triarch.db")
+    else:
+        path = Path(__file__).resolve().parents[1] / "data/triarch.db"
     if demo:
         path = path.with_name(path.stem + "-drill.db")
     path.parent.mkdir(parents=True, exist_ok=True)
