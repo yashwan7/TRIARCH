@@ -4,6 +4,8 @@ import { LineChart, Legend, Ring } from "../charts";
 import { ago, num, stamp, words } from "../format";
 import { demo } from "../api";
 import { useHistory } from "./useHistory";
+import RoomEvidence from "./RoomEvidence";
+import { DataStates } from "./DataStates";
 
 const NODE = { node_breathe_1: ["ESP32 Node A", "Air and comfort"], node_breathe_2: ["ESP32 Node B", "Activity, sound and power"] };
 const STATUS_TONE = { reporting: "ok", warming: "warn", stale: "warn", missing: "muted" };
@@ -20,7 +22,7 @@ const LABELS = {
   ldr_pct: ["Daylight · LDR", " %"], servo_actual: ["Shade feedback", "°"], sound_rms: ["Sound · relative RMS", " counts"],
   fan_actual: ["Fan feedback", ""], motion: ["PIR motion", ""], obstacle: ["IR obstacle", ""], distance_cm: ["Ultrasonic distance", " cm"],
   water_detected: ["Water probe", ""], water_raw: ["Water · raw", " counts"], soil_pct: ["Planter moisture", " %"], soil_raw: ["Soil · raw", " counts"],
-  mq7_raw: ["MQ7 · experimental raw", " counts"], mq3: ["MQ3 VOC · raw", " counts"], sos: ["Physical SOS input", ""],
+  mq7_raw: ["MQ7 · experimental raw", " counts"], mq3: ["MQ3 · simulator fixture (not fitted)", " counts"], sos: ["Physical SOS input", ""],
 };
 const show = (k, v) => (typeof v === "boolean" ? (v ? (k === "flame" ? "Triggered" : "Yes") : k === "flame" ? "Clear" : "No") : num(v, Number.isInteger(v) ? 0 : 1, LABELS[k]?.[1] || ""));
 
@@ -36,6 +38,7 @@ export default function BreatheNet({ ov, st, act, busy }) {
 
   return (
     <>
+      <DataStates />
       <div className="cx-grid wide">
         <Card title="Room A · air and safety" icon={Wind} action={<><Source kind={sourceKind} /><Badge tone={hazardTone(st.hazard)}>{HAZARD[st.hazard] || words(st.hazard)}</Badge></>}>
           <div className="cx-hero">
@@ -119,8 +122,8 @@ export default function BreatheNet({ ov, st, act, busy }) {
         <Card title="Gas sensors" icon={Wind} sub="raw ADC counts">
           {pts.length > 1 ? (
             <>
-              <LineChart points={pts} series={[{ key: "mq135", label: "MQ135", color: "#2dd4bf", unit: "", digits: 0 }, { key: "mq3", label: "MQ3 VOC", color: "#a78bfa", unit: "", digits: 0 }]} />
-              <Legend series={[{ key: "a", label: "MQ135 air", color: "#2dd4bf" }, { key: "b", label: "MQ3 VOC", color: "#a78bfa" }]} />
+              <LineChart points={pts} series={[{ key: "mq135", label: "MQ135", color: "#2dd4bf", unit: "", digits: 0 }, { key: "mq7_raw", label: "MQ7", color: "#a78bfa", unit: "", digits: 0 }]} />
+              <Legend series={[{ key: "a", label: "MQ135 air", color: "#2dd4bf" }, { key: "b", label: "MQ7 raw (Node B)", color: "#a78bfa" }]} />
             </>
           ) : (
             <Empty icon={History} title="No recorded samples yet" />
@@ -195,6 +198,8 @@ export default function BreatheNet({ ov, st, act, busy }) {
         </Card>
       </div>
 
+      <RoomEvidence revision={ov.ledger.count} />
+
       <Card title="Sensor inventory" icon={Zap} sub="every channel, latest sample">
         <div className="cx-inventory">
           {Object.entries(NODE).map(([id, [name]]) => {
@@ -218,7 +223,7 @@ export default function BreatheNet({ ov, st, act, busy }) {
             );
           })}
         </div>
-        <p className="cx-faint" style={{ marginTop: 10 }}>The MQ7 needs separate heater validation. No alcohol sensor is fitted; MQ3 is a raw VOC response.</p>
+        <p className="cx-faint" style={{ marginTop: 10 }}>Gas values are raw ADC trends, not ppm. The MQ7 needs heater-cycle validation. No MQ3 is fitted; it appears only as a labelled simulator fixture.</p>
       </Card>
     </>
   );

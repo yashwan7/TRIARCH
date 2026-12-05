@@ -51,7 +51,7 @@ make -C tests/nxp-connectivity test
 PYTHONPATH=resq-mesh .venv/bin/python -m pytest --import-mode=importlib -q resq-mesh/tests
 ```
 
-[Architecture](docs/ARCHITECTURE.md) · [Team handoff](docs/HANDOFF.md) · [NXP evidence](docs/nxp-connectivity/INTEGRATION_REVIEW.md) · [ESP32 bench evidence](docs/ESP32_BENCH.md) · [Energy method](docs/ENERGY_EVIDENCE.md)
+[Architecture](docs/ARCHITECTURE.md) · [Connectivity and NXP](docs/CONNECTIVITY.md) · [Sensor contract](docs/SENSOR_CONTRACT.md) · [90-second demo](docs/DEMO_90S.md) · [Team handoff](docs/HANDOFF.md) · [NXP evidence](docs/nxp-connectivity/INTEGRATION_REVIEW.md) · [ESP32 bench evidence](docs/ESP32_BENCH.md) · [Energy method](docs/ENERGY_EVIDENCE.md)
 
 ## Optional multilingual response layer
 

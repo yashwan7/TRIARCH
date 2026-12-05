@@ -19,7 +19,7 @@ from backend.merge_engine.sarvam_client import (
     sarvam_translate,
 )
 
-from . import carbon, copilot, incident_archive, incidents, lang, resources, station
+from . import carbon, copilot, incident_archive, incidents, lang, linkhealth, resources, station
 from .breathenet_engine import CRITICAL, N1, N2, evaluate, fresh, public_room
 from .database import append, rows, session, verify
 from .security import canonical_json, compute_hmac
@@ -49,6 +49,14 @@ class Common(Model):
     ready: bool = True
     queue: int = Field(0, ge=0, le=200)
     sos: bool | None = None
+    # Optional link observations and identity (docs/SENSOR_CONTRACT.md). Absent means unknown.
+    rssi_dbm: int | None = Field(None, ge=-127, le=0)
+    rtt_ms: float | None = Field(None, ge=0, le=60000)
+    tx_attempts: int | None = Field(None, ge=0, lt=2**53)
+    tx_fail_streak: int | None = Field(None, ge=0, le=100000)
+    period_ms: int | None = Field(None, ge=100, le=600000)
+    fw: str | None = Field(None, min_length=1, max_length=32)
+    schema_version: int | None = Field(None, ge=1, le=99)
 
 
 class Air(Common):
@@ -81,6 +89,7 @@ class Load(Common):
     dc: bool = False
     meter_ok: bool = False
     fan_actual: bool | None = None
+    relay_state: bool | None = None
     lat: float | None = Field(None, ge=-90, le=90)
     lng: float | None = Field(None, ge=-180, le=180)
     gps_fix: Literal["GPS", "CACHED_ANCHOR"] = "CACHED_ANCHOR"
@@ -102,7 +111,7 @@ class Scan(Model):
 
 
 class Scenario(Model):
-    scenario: Literal["NORMAL", "SMOKE", "ALCOHOL", "FIRE", "STALE_AIR", "RECOVERY"]
+    scenario: Literal["NORMAL", "SMOKE", "ALCOHOL", "FIRE", "STALE_AIR", "RECOVERY", "WEAK_LINK"]
 
 
 class Sale(Model):
@@ -224,6 +233,8 @@ def accept(db, s, packet):
     if ts < s["nodes"].get(node, {}).get("ts", 0):
         return 409, "Older sample timestamp"
     append(db, "sample", p, node, seq, ts, sig, True)
+    # Simulated packets carry simulated receipt time; hardware uses the gateway clock.
+    linkhealth.record(db, node, seq, ts, ts if s["source"] == "simulated" else time.time(), data)
     db.execute(
         "UPDATE devices SET last_seq=?,last_seen=? WHERE node=?",
         (seq, time.time(), node),
@@ -470,7 +481,11 @@ def simulate(db, s, scenario, cycles, buffer=None):
             "ldr_pct": 68,
             "servo_actual": cmd["servo_angle"],
         }
+        weak = scenario == "WEAK_LINK"
+        link = s.setdefault("link", {})
         load = {
+            "mq7_raw": 410 + step % 6,
+            "relay_state": bool(cmd["fan_relay"]),
             "mq3": 830 if scenario == "ALCOHOL" else 131 + step % 8,
             "mq3_base": 125,
             "sound_rms": 44,
@@ -481,7 +496,19 @@ def simulate(db, s, scenario, cycles, buffer=None):
             "meter_ok": True,
             "fan_actual": bool(cmd["fan_relay"]),
         }
-        for n, p in [(N1, air), (N2, load)]:
+        for i, (n, p) in enumerate([(N1, air), (N2, load)]):
+            # Deterministic drill link observations; WEAK_LINK adds failed attempts and slow replies.
+            fails = (step + i) % 3 if weak else 0
+            link[n] = link.get(n, 0) + 1 + fails
+            p.update(
+                rssi_dbm=(-84 - (step + i) % 5) if weak else (-58 - (step + i) % 4),
+                rtt_ms=float((240 + ((step * 7 + i) % 6) * 35) if weak else (18 + (step + i) % 5)),
+                tx_attempts=link[n],
+                tx_fail_streak=fails,
+                period_ms=5000,
+                fw="drill-1",
+                schema_version=1,
+            )
             sig = compute_hmac(key(n, True), n, step, ts, p)
             packet = Packet(node=n, seq=step, ts=ts, payload=p, sig=sig)
             if buffer is not None:
@@ -491,6 +518,18 @@ def simulate(db, s, scenario, cycles, buffer=None):
             if code != 201:
                 raise HTTPException(code, msg)
     s["last_tick"] = time.time()
+
+
+def simulated_nxp(db, s):
+    """Drill only: send each node's window through the firmware-equivalent NXP stand-in."""
+    end = s.get("sim_time", time.time())
+    s["nxp_seq"] = s.get("nxp_seq", 0) + 1
+    for i, w in enumerate(linkhealth.windows(db, end)):
+        if w["status"] == "NO_DATA":
+            continue
+        rid = (s["nxp_seq"] * 2 + i) % 2**32
+        req = linkhealth.request_line(rid, w)
+        linkhealth.store_prediction(db, w["node"], w, rid, end, req, linkhealth.simulated_nxp(req), "simulated", received_at=end)
 
 
 @router.post("/breathenet/simulate-hazard")
@@ -521,6 +560,7 @@ async def tick():
             return {"advanced": False}
         old, prev = s["hazard_state"], deepcopy(s["incident"])
         simulate(db, s, s.get("scenario", "NORMAL"), 1 if s["nodes"] else 60)
+        simulated_nxp(db, s)
     await notify(True, old, prev)
     return {"advanced": True}
 
@@ -924,7 +964,7 @@ def breathenet_history(response: Response, demo: bool = False, limit: int = 180)
     limit = max(10, min(limit, 720))
     keys = {
         N1: ("temp_c", "rh_pct", "mq135", "flame"),
-        N2: ("sound_rms", "mq3", "current_a", "voltage_v", "fan_actual", "dc", "meter_ok"),
+        N2: ("sound_rms", "mq7_raw", "mq3", "current_a", "voltage_v", "fan_actual", "dc", "meter_ok"),
     }
     with session(demo, False) as (db, _s):
         raw = rows(
@@ -1098,3 +1138,144 @@ async def lang_post_message(body: LangMessageBody, demo: bool = False):
             raise HTTPException(exc.status_code, exc.message) from None
     await broadcast_ws("LANG_MESSAGE", {"demo": demo, "message": saved})
     return saved
+
+
+# --- Connectivity brain and room evidence -----------------------------------
+
+MODEL_STATUS = {
+    "state": "MODEL_UNAVAILABLE",
+    "triarch_contract": ["rssi_dbm", "pdr", "rtt_ms", "jitter_ms", "max_loss_burst", "availability"],
+    "reason": "No model trained on these six local-link metrics has been approved. "
+    "The REsq-mesh reference models need inputs TRIARCH does not measure.",
+    "reference_models": [
+        {
+            "name": "Nirantara INT8",
+            "sha256": "e4875d1643ebb1ac08284e64e41f5307b068eca018527a4291cb14f7787aae9d",
+            "inputs": 22,
+            "classes": ["CRITICAL", "DEGRADING", "HEALTHY"],
+            "verified": "Hash and published golden vector reproduced on the host interpreter.",
+            "blocker": "Inputs include two internet links, DNS time, patient vitals, GPS and sample_index.",
+        },
+        {
+            "name": "REsq-mesh wireless link (ml_inference.cpp)",
+            "inputs": 6,
+            "blocker": "Needs SNR, retry count and channel-busy ratio, which this ESP32 setup does not provide.",
+        },
+        {"name": "network_anomaly", "inputs": 4, "blocker": "Needs DNS resolution time, which a local link does not have."},
+    ],
+    "doc": "firmware/nxp-connectivity/model/REFERENCE_MODELS.md",
+}
+
+
+@router.get("/connectivity")
+def connectivity(response: Response, demo: bool = False):
+    """Six link metrics per node, the NXP connectivity state and model provenance."""
+    from .continuity import status as heartbeat
+
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo, False) as (db, s):
+        end = s.get("sim_time", time.time()) if demo else time.time()
+        nodes = linkhealth.windows(db, end)
+        predictions = linkhealth.latest_predictions(db)
+        last_sent = db.execute(
+            "SELECT max(sent_at) FROM nxp_predictions WHERE source='hardware'"
+        ).fetchone()[0]
+    for w in nodes:
+        w["prediction"] = predictions[w["node"]]
+    return {
+        "schema_version": 1,
+        "mode": "demo" if demo else "live",
+        "source": "simulated" if demo else "hardware",
+        "generated_at": end,
+        "window_s": linkhealth.WINDOW_S,
+        "fresh_s": linkhealth.FRESH_S,
+        "definitions": linkhealth.DEFINITIONS,
+        "nodes": nodes,
+        "nxp": {
+            "heartbeat": {"status": "simulated", "source": "simulated"} if demo else heartbeat(),
+            "host": "simulated" if demo else ("requests_seen" if last_sent else "not_running"),
+            "last_request_at": last_sent,
+            "model": MODEL_STATUS,
+        },
+        "failover": {
+            "wan": "drill_offline" if s.get("offline") else "not_measured",
+            "local_gateway": "reachable",
+            "note": "This page is served by the local gateway. Internet reachability is not measured; the WAN drill is a software flag.",
+        },
+    }
+
+
+def fan_feedback(load, fresh_sample):
+    """Measured ACS712 current decides feedback; a relay command alone never does."""
+    raw = os.getenv("TRIARCH_FAN_MIN_CURRENT_A")
+    try:
+        threshold = float(raw) if raw else None
+    except ValueError:
+        threshold = None
+    current = load.get("current_a")
+    valid = fresh_sample and load.get("meter_ok") is True and current is not None
+    if not valid:
+        feedback = "UNAVAILABLE"
+    elif threshold is None:
+        feedback = "MEASURED_UNCLASSIFIED"
+    else:
+        feedback = "CURRENT_DETECTED" if current >= threshold else "NO_CURRENT"
+    return {
+        "current_a": current if valid else None,
+        "current_ts": load.get("ts") if valid else None,
+        "meter_valid": bool(valid),
+        "feedback": feedback,
+        "threshold_a": threshold,
+        "relay_state_reported": load.get("relay_state"),
+        "fan_actual_reported": load.get("fan_actual"),
+    }
+
+
+@router.get("/evidence")
+def evidence(response: Response, demo: bool = False):
+    """Room evidence: fan command vs measured current, GPS validity, badge events, integrity counters."""
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo, False) as (db, s):
+        room = public_room(s)
+        now = s.get("sim_time", time.time()) if demo else time.time()
+        a, b = s["nodes"].get(N1, {}), s["nodes"].get(N2, {})
+        b_fresh = bool(b) and fresh(s, b, now)
+        gps_fix = b.get("gps_fix") if b else None
+        counts = dict(
+            db.execute(
+                "SELECT count(*) FILTER(WHERE kind='replay') replays,"
+                " count(*) FILTER(WHERE kind='bad_signature') bad_signatures,"
+                " count(*) FILTER(WHERE kind='sample') samples FROM readings"
+            ).fetchone()
+        )
+        badges = rows(
+            db, "SELECT ts,role,action,response_time_s,sig_ok FROM rfid_logs ORDER BY id DESC LIMIT 8"
+        )
+        nodes = devices(db, demo)
+        ledger = audit(db, s)
+    return {
+        "schema_version": 1,
+        "source": s["source"],
+        "fan": {
+            "relay_command": room["cmd"].get("fan_relay"),
+            "command_held": bool(room["cmd"].get("hold")),
+            **fan_feedback(b, b_fresh),
+        },
+        "gps": {
+            "fix": gps_fix,
+            "valid": gps_fix == "GPS" and b_fresh,
+            "lat": b.get("lat") if gps_fix == "GPS" else None,
+            "lng": b.get("lng") if gps_fix == "GPS" else None,
+            "ts": b.get("ts"),
+            "fallback": None if gps_fix == "GPS" else "Configured building anchor (not a GPS measurement)",
+        },
+        "rfid": {"node": N1, "events": badges},
+        "integrity": {
+            "nodes": [
+                {k: n[k] for k in ("node", "last_seq", "sig_failures", "status")} for n in nodes
+            ],
+            **counts,
+            "ledger_valid": ledger["valid"],
+            "ledger_count": ledger["count"],
+        },
+    }

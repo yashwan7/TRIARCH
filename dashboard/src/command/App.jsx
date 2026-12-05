@@ -19,11 +19,13 @@ const Response = lazy(() => import("./views/Response"));
 const Carbon = lazy(() => import("./views/Carbon"));
 const Ledger = lazy(() => import("./views/Ledger"));
 const Copilot = lazy(() => import("./views/Copilot"));
+const Connectivity = lazy(() => import("./views/Connectivity"));
 
 const NAV = [
   ["city", "City Command", MapIcon],
   ["response", "Emergency Response", Siren],
   ["air", "BreatheNet", Wind],
+  ["link", "Connectivity", Radio],
   ["carbon", "Energy evidence", Leaf],
   ["trust", "Trust & Ledger", ShieldCheck],
   ["copilot", "AI Copilot", Sparkles],
@@ -32,9 +34,10 @@ const SCENARIOS = [
   ["NORMAL", "Normal conditions"],
   ["STALE_AIR", "Poor air"],
   ["SMOKE", "Smoke alert"],
-  ["ALCOHOL", "VOC spike"],
+  ["ALCOHOL", "VOC spike · MQ3 fixture"],
   ["FIRE", "Flame alert"],
   ["RECOVERY", "Recovery"],
+  ["WEAK_LINK", "Weak link"],
 ];
 const route = () => NAV.find(([id]) => location.hash === "#" + id)?.[0] || "city";
 
@@ -190,7 +193,7 @@ function Shell() {
               <FlaskConical />
               {demo ? "Simulation" : "Device mode"}
             </a>
-            <button className="btn-sm hide-sm" onClick={() => setDialog("guide")} title="Five-minute demo guide">
+            <button className="btn-sm hide-sm" onClick={() => setDialog("guide")} title="90-second demo guide">
               <BookOpen />
               Guide
             </button>
@@ -242,6 +245,7 @@ function Shell() {
               {view === "carbon" && <Carbon {...ctx} />}
               {view === "trust" && <Ledger {...ctx} />}
               {view === "copilot" && <Copilot {...ctx} />}
+              {view === "link" && <Connectivity {...ctx} />}
             </Suspense>
           )}
         </main>
@@ -269,7 +273,7 @@ function Shell() {
         </Dialog>
       )}
       {dialog === "guide" && (
-        <Dialog title="Five-minute demo guide" onClose={() => setDialog("")}>
+        <Dialog title="90-second demo guide" onClose={() => setDialog("")}>
           <DemoGuide go={go} act={act} busy={busy} close={() => setDialog("")} done={guideDone} setDone={setGuideDone} />
         </Dialog>
       )}
