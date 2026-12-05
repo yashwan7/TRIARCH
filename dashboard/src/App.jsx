@@ -22,6 +22,7 @@ import {
   Gauge,
   History,
   Hospital,
+  Languages,
   LayoutDashboard,
   Monitor,
   Radio,
@@ -54,6 +55,7 @@ import {
   stamp,
 } from "./consoleState.js";
 import ward from "./room.svg";
+import PatientVoicePanel from "./lang/PatientVoicePanel";
 import "./triarch.css";
 import "./station.css";
 
@@ -739,6 +741,7 @@ function Report({ id, revision, lost }) {
 
 function ResponsePage({ d, active, open, show, act, disabled, lost }) {
   const [filter, set] = useState("all");
+  const [patientLang, setPatientLang] = useState("kn-IN");
   return (
     <div className="layout">
       <Box title="Current response" icon={BellRing} historical={lost}>
@@ -855,6 +858,13 @@ function ResponsePage({ d, active, open, show, act, disabled, lost }) {
             (x) => filter === "all" || x.status === filter,
           )}
           open={open}
+        />
+      </Box>
+      <Box title="Patient multilingual message" icon={Languages} historical={lost}>
+        <PatientVoicePanel
+          activeIncidentId={active?.id || null}
+          lang={patientLang}
+          onLangChange={setPatientLang}
         />
       </Box>
     </div>

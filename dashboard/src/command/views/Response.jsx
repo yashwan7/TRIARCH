@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Ambulance, BadgeCheck, Check, ClipboardList, Download, Droplet, FileText, History, Hospital, MapPin, ShieldCheck, Siren, Timer, Truck } from "lucide-react";
+import { Ambulance, BadgeCheck, Check, ClipboardList, Download, Droplet, FileText, History, Hospital, Languages, MapPin, ShieldCheck, Siren, Timer, Truck } from "lucide-react";
 import { Badge, Card, Dialog, Empty, Loading, Row, Seg, Source, Stat } from "../ui";
+import PatientVoicePanel from "../../lang/PatientVoicePanel";
 import { api, apiUrl, demo } from "../api";
 import { duration, km, num, reason, shortHash, stamp, words } from "../format";
 import { unitState } from "../map/CommandMap";
@@ -80,6 +81,7 @@ export default function Response({ st, ov, res, act, busy, go }) {
   const [filter, setFilter] = useState("all");
   const [open, setOpen] = useState(null);
   const [confirm, setConfirm] = useState(false);
+  const [patientLang, setPatientLang] = useState("kn-IN");
   const active = st.incidents.find((x) => x.id === st.active_id);
   const room = ov.room;
   const revision = (active?.status || "") + (st.flags || []).join() + st.acknowledged_at;
@@ -211,6 +213,16 @@ export default function Response({ st, ov, res, act, busy, go }) {
               <p className="cx-faint" style={{ marginTop: 8 }}>Simulated fleet and directory. Coordinate real dispatch through local emergency services.</p>
             </>
           )}
+        </Card>
+      </div>
+
+      <div className="cx-grid k2">
+        <Card title="Patient multilingual message" icon={Languages}>
+          <PatientVoicePanel
+            activeIncidentId={active?.id || null}
+            lang={patientLang}
+            onLangChange={setPatientLang}
+          />
         </Card>
       </div>
 
