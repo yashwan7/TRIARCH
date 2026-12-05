@@ -65,3 +65,6 @@ SARVAM_ALLOW_CLINICAL_DATA=true
 ```
 
 The feature sends data only after the operator chooses the action. Room signing keys, tokens, raw vitals, incident IDs, timestamps and ledger hashes stay local. The detailed 60-second multilingual demo and privacy boundaries are documented in the Sarvam commits and the response UI; verify translations with staff before treating them as operational communication.
+
+
+
