@@ -6,15 +6,20 @@ import time
 from copy import deepcopy
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from backend.merge_engine.blood_bank_engine import get_blood_bank_state
 from backend.merge_engine.engine import merge_engine
 from backend.merge_engine.models import CaseCapsule
 from backend.merge_engine.prompt_engine import calculate_clinical_metrics
+from backend.merge_engine.sarvam_client import (
+    SarvamError,
+    sarvam_speak,
+    sarvam_translate,
+)
 
-from . import carbon, copilot, incident_archive, incidents, resources, station
+from . import carbon, copilot, incident_archive, incidents, lang, resources, station
 from .breathenet_engine import CRITICAL, N1, N2, evaluate, fresh, public_room
 from .database import append, rows, session, verify
 from .security import canonical_json, compute_hmac
@@ -380,7 +385,7 @@ def status(demo: bool = False):
         return room_status(db, s)
 
 
-@router.post("/breathenet/control")
+@router.post("/breathenet/control", dependencies=[Depends(lang.require_operator)])
 async def control(body: Control, demo: bool = False):
     with session(demo) as (db, s):
         if not demo:
@@ -428,7 +433,7 @@ def calibrate(demo: bool = False):
         return s["base"]
 
 
-@router.post("/breathenet/sos")
+@router.post("/breathenet/sos", dependencies=[Depends(lang.require_operator)])
 async def sos(demo: bool = False):
     with session(demo) as (db, s):
         incidents.trigger(db, s, "MANUAL_SOS")
@@ -678,6 +683,35 @@ def incident_report(
     return report
 
 
+@router.get(
+    "/response/incidents/{incident_id}/report/translated",
+    dependencies=[Depends(lang.require_operator), Depends(lang.rate_limit_lang)],
+)
+async def translated_incident_report(
+    incident_id: str,
+    response: Response,
+    lang_code: str = Query("en-IN", alias="lang"),
+    demo: bool = False,
+):
+    if not re.fullmatch(r"SOS-[0-9a-f]{10}", incident_id):
+        raise HTTPException(404, "Incident report not found.")
+    try:
+        with session(demo=demo, write=False) as (db, state):
+            prepared = lang.prepare_translated_report(db, state, incident_id, lang_code)
+    except SarvamError as exc:
+        raise HTTPException(exc.status_code, exc.message) from None
+    if prepared is None:
+        raise HTTPException(404, "Incident report not found.")
+    response.headers["Cache-Control"] = "no-store"
+    if prepared["ready"]:
+        return prepared["payload"]
+    completed = await lang.translate_prepared_report(prepared)
+    if completed["store"]:
+        with session(demo=demo, write=True) as (db, _):
+            lang.store_translated_report(db, incident_id, prepared["target_lang"], completed)
+    return completed["payload"]
+
+
 @router.get("/station")
 def hospital_station(response: Response, demo: bool = False):
     response.headers["Cache-Control"] = "no-store"
@@ -706,12 +740,12 @@ async def transition(incident_id, demo, resolve):
     return result
 
 
-@router.post("/response/incidents/{incident_id}/acknowledge")
+@router.post("/response/incidents/{incident_id}/acknowledge", dependencies=[Depends(lang.require_operator)])
 async def acknowledge(incident_id: str, demo: bool = False):
     return await transition(incident_id, demo, False)
 
 
-@router.post("/response/incidents/{incident_id}/resolve")
+@router.post("/response/incidents/{incident_id}/resolve", dependencies=[Depends(lang.require_operator)])
 async def resolve(incident_id: str, body: RoomCheck, demo: bool = False):
     return await transition(incident_id, demo, True)
 
@@ -919,3 +953,148 @@ def breathenet_history(response: Response, demo: bool = False, limit: int = 180)
         point["power_w"] = round(v * a, 4) if valid and v is not None and a is not None else None
         out.append(point)
     return {"source": "simulated" if demo else "hardware", "points": out}
+
+
+# --- Sarvam AI multilingual communication -----------------------------------
+
+
+class TranslateBody(Model):
+    text: str = Field(min_length=1, max_length=6000)
+    target_language_code: str = Field(min_length=2, max_length=16)
+    source_language_code: str = Field("auto", min_length=2, max_length=16)
+    model: Literal["mayura:v1", "sarvam-translate:v1"] = "mayura:v1"
+
+
+class SpeakBody(Model):
+    text: str = Field(min_length=1, max_length=5000)
+    language_code: str = Field(min_length=2, max_length=16)
+    prefer_cache: bool = False
+
+
+class LangMessageBody(Model):
+    role: Literal["patient", "staff"]
+    request_kind: Literal["sos", "non_emergency"] = "sos"
+    language_code: str = Field(min_length=2, max_length=16)
+    original_text: str = Field(min_length=1, max_length=2500)
+    english_text: str = Field("", max_length=2500)
+    translated_text: str = Field("", max_length=2500)
+    incident_id: str | None = Field(None, max_length=32)
+    offline_fallback: bool = False
+    reviewed: bool = True
+
+
+@router.get("/lang/status")
+def lang_status(response: Response):
+    """Availability, supported languages, and pre-cached offline phrase status."""
+    response.headers["Cache-Control"] = "no-store"
+    return lang.status_summary()
+
+
+@router.post(
+    "/lang/transcribe",
+    dependencies=[Depends(lang.require_operator), Depends(lang.rate_limit_lang)],
+)
+async def lang_transcribe(
+    file: UploadFile = File(...),
+    language_code: str | None = Form(None),
+    duration_s: float | None = Form(None),
+    consent: bool = Form(False),
+):
+    """Transcribe a single <=30s audio clip (requiring consent) and discard audio after transcription."""
+    if not consent:
+        raise HTTPException(400, "Explicit on-screen microphone consent is required.")
+    audio_bytes = await file.read()
+    try:
+        return await lang.process_patient_speech(
+            audio_bytes,
+            filename=file.filename,
+            content_type=file.content_type,
+            language_code=language_code,
+            duration_s=duration_s,
+        )
+    except SarvamError as exc:
+        raise HTTPException(exc.status_code, exc.message) from None
+
+
+@router.post(
+    "/lang/translate",
+    dependencies=[Depends(lang.require_operator), Depends(lang.rate_limit_lang)],
+)
+async def lang_translate(body: TranslateBody):
+    """Translate text between supported languages with sentence-boundary splitting."""
+    try:
+        translated = await sarvam_translate(
+            body.text,
+            target=body.target_language_code,
+            source=body.source_language_code,
+            model=body.model,
+        )
+    except SarvamError as exc:
+        raise HTTPException(exc.status_code, exc.message) from None
+    return {
+        "source_language_code": body.source_language_code,
+        "target_language_code": body.target_language_code,
+        "translated_text": translated,
+        "disclaimer": lang.DISCLAIMER_TEXT,
+    }
+
+
+@router.post(
+    "/lang/speak",
+    dependencies=[Depends(lang.require_operator), Depends(lang.rate_limit_lang)],
+)
+async def lang_speak(body: SpeakBody):
+    """Synthesize speech WAV via Sarvam TTS or fall back to cached local fixed phrases."""
+    try:
+        return await lang.speak_with_cache(
+            body.text, body.language_code, prefer_cache=body.prefer_cache
+        )
+    except SarvamError as exc:
+        raise HTTPException(exc.status_code, exc.message) from None
+
+
+@router.get("/lang/messages")
+def lang_messages(
+    response: Response,
+    demo: bool = False,
+    incident_id: str | None = None,
+    limit: int = 50,
+):
+    """Return text-only multilingual patient/staff communication log."""
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo=demo, write=False) as (db, _):
+        return {"messages": lang.list_messages(db, incident_id=incident_id, limit=limit)}
+
+
+@router.post(
+    "/lang/messages",
+    status_code=201,
+    dependencies=[Depends(lang.require_operator), Depends(lang.rate_limit_lang)],
+)
+async def lang_post_message(body: LangMessageBody, demo: bool = False):
+    """Attach a patient message or staff reply to an open SOS or non-emergency log."""
+    from backend.merge_engine.service import broadcast_ws
+
+    with session(demo=demo) as (db, state):
+        incident_id = body.incident_id
+        if body.request_kind == "sos" and not incident_id and state.get("incident"):
+            incident_id = state["incident"]["capsule"]["patient_id"]
+        if incident_id and not re.fullmatch(r"SOS-[0-9a-f]{10}", incident_id):
+            raise HTTPException(400, "Invalid incident id format.")
+        try:
+            saved = lang.save_message(
+                db,
+                incident_id=incident_id,
+                request_kind=body.request_kind if incident_id or body.request_kind == "non_emergency" else "non_emergency",
+                role=body.role,
+                language_code=body.language_code,
+                original_text=body.original_text,
+                english_text=body.english_text or body.original_text,
+                translated_text=body.translated_text or body.english_text or body.original_text,
+                offline_fallback=body.offline_fallback,
+                reviewed=body.reviewed,
+            )
+        except SarvamError as exc:
+            raise HTTPException(exc.status_code, exc.message) from None
+    await broadcast_ws("LANG_MESSAGE", {"demo": demo, "message": saved})
+    return saved
