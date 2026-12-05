@@ -2,6 +2,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+if [ -f .env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
 prebuilt=0
 if [ "${1:-}" = "--prebuilt" ]; then
   prebuilt=1
