@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import {
   Activity, AlertTriangle, ChevronRight, FlaskConical, Leaf, Map as MapIcon, MapPin, Monitor, Play, Radio, ShieldCheck,
   Siren, Sparkles, Wifi, WifiOff, Wind, Building2, Cpu, BookOpen,
+  Radar as RadarIcon, Users, ListOrdered, Hourglass, Droplet, Pill, ScrollText,
 } from "lucide-react";
 import { api, demo, mode } from "./api";
 import { useGateway } from "./useGateway";
@@ -20,15 +21,29 @@ const Carbon = lazy(() => import("./views/Carbon"));
 const Ledger = lazy(() => import("./views/Ledger"));
 const Copilot = lazy(() => import("./views/Copilot"));
 const Connectivity = lazy(() => import("./views/Connectivity"));
+const Radar = lazy(() => import("./views/Radar"));
+const Patients = lazy(() => import("./views/Patients"));
+const Triage = lazy(() => import("./views/Triage"));
+const GoldenHour = lazy(() => import("./views/GoldenHour"));
+const BloodNetwork = lazy(() => import("./views/BloodNetwork"));
+const Pharmacy = lazy(() => import("./views/Pharmacy"));
+const Reports = lazy(() => import("./views/Reports"));
 
 const NAV = [
-  ["city", "City Command", MapIcon],
-  ["response", "Emergency Response", Siren],
-  ["air", "BreatheNet", Wind],
-  ["link", "Connectivity", Radio],
-  ["carbon", "Energy evidence", Leaf],
-  ["trust", "Trust & Ledger", ShieldCheck],
-  ["copilot", "AI Copilot", Sparkles],
+  ["city", "City Command", MapIcon, "Command"],
+  ["response", "Emergency Response", Siren, "Command"],
+  ["radar", "GPS Radar", RadarIcon, "Command"],
+  ["patients", "Patients", Users, "Care"],
+  ["triage", "Triage Queue", ListOrdered, "Care"],
+  ["golden", "Golden Hour Handoff", Hourglass, "Care"],
+  ["blood", "Blood Bank Network", Droplet, "Resources"],
+  ["pharmacy", "Pharmacy", Pill, "Resources"],
+  ["air", "BreatheNet", Wind, "Systems"],
+  ["link", "Failover & TinyML", Radio, "Systems"],
+  ["carbon", "Energy evidence", Leaf, "Systems"],
+  ["trust", "Trust & Ledger", ShieldCheck, "Systems"],
+  ["reports", "AI Reports", ScrollText, "Intelligence"],
+  ["copilot", "AI Copilot", Sparkles, "Intelligence"],
 ];
 const SCENARIOS = [
   ["NORMAL", "Normal conditions"],
@@ -121,14 +136,16 @@ function Shell() {
             <small>Emergency command · TRIARCH</small>
           </div>
         </div>
-        <div className="cx-navlabel">Operations</div>
         <nav className="cx-nav" aria-label="Main">
-          {NAV.map(([id, name, I]) => (
-            <button key={id} aria-current={view === id ? "page" : undefined} onClick={() => go(id)} title={name}>
-              <I />
-              <span className="lbl">{name.replace("Emergency ", "").replace("Trust & ", "")}</span>
-              {id === "response" && incident && <span className="count">SOS</span>}
-            </button>
+          {NAV.map(([id, name, I, group], i) => (
+            <div key={id} className="cx-navitem">
+              {group !== NAV[i - 1]?.[3] && <div className="cx-navlabel">{group}</div>}
+              <button aria-current={view === id ? "page" : undefined} onClick={() => go(id)} title={name}>
+                <I />
+                <span className="lbl">{name.replace("Emergency ", "").replace("Trust & ", "").replace(" Handoff", "").replace(" Network", "")}</span>
+                {id === "response" && incident && <span className="count">SOS</span>}
+              </button>
+            </div>
           ))}
         </nav>
         <div className="cx-sidefoot">
@@ -246,6 +263,13 @@ function Shell() {
               {view === "trust" && <Ledger {...ctx} />}
               {view === "copilot" && <Copilot {...ctx} />}
               {view === "link" && <Connectivity {...ctx} />}
+              {view === "radar" && <Radar {...ctx} />}
+              {view === "patients" && <Patients {...ctx} />}
+              {view === "triage" && <Triage {...ctx} />}
+              {view === "golden" && <GoldenHour {...ctx} />}
+              {view === "blood" && <BloodNetwork {...ctx} />}
+              {view === "pharmacy" && <Pharmacy {...ctx} />}
+              {view === "reports" && <Reports {...ctx} />}
             </Suspense>
           )}
         </main>

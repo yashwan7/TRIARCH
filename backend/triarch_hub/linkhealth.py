@@ -29,7 +29,7 @@ from .database import rows
 FRESH_S = 20.0
 WINDOW_S = float(os.getenv("TRIARCH_LINK_WINDOW_S", "60"))
 NODES = (N1, N2)
-LINK_FIELDS = ("rssi_dbm", "rtt_ms", "tx_attempts", "tx_fail_streak", "period_ms", "fw", "schema_version")
+LINK_FIELDS = ("rssi_dbm", "rtt_ms", "tx_attempts", "tx_fail_streak", "period_ms", "fw", "schema_version", "queue")
 
 DEFINITIONS = {
     "rssi_dbm": "Mean ESP32 Wi-Fi RSSI reported in signed packets (dBm).",
@@ -43,8 +43,8 @@ DEFINITIONS = {
 
 def record(db, node, seq, device_ts, gateway_ts, payload):
     db.execute(
-        "INSERT INTO link_samples(node,seq,device_ts,gateway_ts,rssi_dbm,rtt_ms,tx_attempts,tx_fail_streak,period_ms,fw,schema)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO link_samples(node,seq,device_ts,gateway_ts,rssi_dbm,rtt_ms,tx_attempts,tx_fail_streak,period_ms,fw,schema,queue)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         (node, seq, device_ts, gateway_ts, *(payload.get(k) for k in LINK_FIELDS)),
     )
 
@@ -76,6 +76,7 @@ def window(db, node, end, span=WINDOW_S):
         "last_seen": last["gateway_ts"] if last else None,
         "fw": last["fw"] if last else None,
         "schema": last["schema"] if last else None,
+        "queue": last["queue"] if last else None,
         "status": "NO_DATA" if last is None else "REPORTING" if end - last["gateway_ts"] <= FRESH_S else "STALE",
         "metrics": dict.fromkeys(DEFINITIONS),
         "methods": dict.fromkeys(DEFINITIONS),

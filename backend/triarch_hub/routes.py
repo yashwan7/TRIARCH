@@ -19,7 +19,7 @@ from backend.merge_engine.sarvam_client import (
     sarvam_translate,
 )
 
-from . import carbon, copilot, incident_archive, incidents, lang, linkhealth, resources, station
+from . import care, carbon, copilot, incident_archive, incidents, lang, linkhealth, reports, resources, station
 from .breathenet_engine import CRITICAL, N1, N2, evaluate, fresh, public_room
 from .database import append, rows, session, verify
 from .security import canonical_json, compute_hmac
@@ -234,7 +234,9 @@ def accept(db, s, packet):
         return 409, "Older sample timestamp"
     append(db, "sample", p, node, seq, ts, sig, True)
     # Simulated packets carry simulated receipt time; hardware uses the gateway clock.
-    linkhealth.record(db, node, seq, ts, ts if s["source"] == "simulated" else time.time(), data)
+    # Only fields the node actually sent; model defaults (e.g. queue=0) are not observations.
+    sent = {k: v for k, v in data.items() if k in p}
+    linkhealth.record(db, node, seq, ts, ts if s["source"] == "simulated" else time.time(), sent)
     db.execute(
         "UPDATE devices SET last_seq=?,last_seen=? WHERE node=?",
         (seq, time.time(), node),
@@ -561,6 +563,7 @@ async def tick():
         old, prev = s["hazard_state"], deepcopy(s["incident"])
         simulate(db, s, s.get("scenario", "NORMAL"), 1 if s["nodes"] else 60)
         simulated_nxp(db, s)
+        care.seed_drill(db, s["sim_time"], s["location"]["lat"] if s.get("location") else 12.9352, s["location"]["lng"] if s.get("location") else 77.6244)
     await notify(True, old, prev)
     return {"advanced": True}
 
@@ -1279,3 +1282,261 @@ def evidence(response: Response, demo: bool = False):
             "ledger_count": ledger["count"],
         },
     }
+
+
+# --- Care: casualties, triage queue, golden hour handoff ----------------------
+
+BLOOD_GROUP = Literal["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"]
+
+
+class VitalsIn(Model):
+    heart_rate: float | None = Field(None, ge=20, le=250)
+    spo2: float | None = Field(None, ge=50, le=100)
+    systolic_bp: float | None = Field(None, ge=40, le=260)
+    respiratory_rate: float | None = Field(None, ge=2, le=70)
+    temperature: float | None = Field(None, ge=30, le=44)
+    fall_detected: bool | None = None
+
+
+class CasualtyIn(Model):
+    label: str = Field(min_length=1, max_length=80)
+    incident_id: str | None = Field(None, pattern=r"^SOS-[0-9a-f]{10}$")
+    onset_minutes_ago: int = Field(0, ge=0, le=720)
+    blood_group: BLOOD_GROUP | None = None
+    red_flags: list[str] = Field(default_factory=list, max_length=8)
+    vitals: VitalsIn | None = None
+    notes: str | None = Field(None, max_length=300)
+
+
+class StatusIn(Model):
+    status: Literal["waiting", "in_care", "handed_off", "closed"]
+
+
+class HandoffIn(Model):
+    hospital_id: str = Field(min_length=1, max_length=40)
+
+
+def _now(s, demo):
+    return s.get("sim_time", time.time()) if demo else time.time()
+
+
+def _active(db, s):
+    inc = s.get("incident")
+    if not inc:
+        return None
+    row = db.execute("SELECT opened_at FROM response_incidents WHERE id=?", (inc["capsule"]["patient_id"],)).fetchone()
+    gps = inc["capsule"]["gps"]
+    return {"id": inc["capsule"]["patient_id"], "opened_at": row[0] if row else inc["capsule"]["timestamp"],
+            "blood_group": inc.get("blood_group"), "lat": gps["lat"], "lng": gps["lng"]}
+
+
+@router.get("/care/queue")
+def care_queue(response: Response, demo: bool = False):
+    """Harm-ranked casualty queue with reasons and golden-hour clocks."""
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo) as (db, s):
+        directory = resources.directory(db, s, demo)
+        er = next((h for h in directory["hospitals"] if h["nearest_emergency"]), None)
+        now = _now(s, demo)
+        q = care.queue(db, now, er["eta_min_est"] if er else None, _active(db, s))
+        stats = care.summary(db)
+    return {"source": "simulated" if demo else "hardware", "now": now, "golden_hour_s": care.GOLDEN_HOUR_S,
+            "nearest_emergency": er and {k: er[k] for k in ("id", "name", "distance_km", "eta_min_est", "phone")},
+            "hospitals": [{k: h[k] for k in ("id", "name", "distance_km", "eta_min_est", "emergency")} for h in directory["hospitals"]],
+            "rule": "REsq-mesh harm priority = severity × time sensitivity ÷ hours to definitive care (prototype decision support)",
+            **q, "stats": stats}
+
+
+@router.post("/care/casualties", status_code=201)
+def care_create(body: CasualtyIn, demo: bool = False):
+    with session(demo) as (db, s):
+        now = _now(s, demo)
+        loc = s.get("location") or {}
+        flags = [f.strip().lower().replace(" ", "_")[:40] for f in body.red_flags if f.strip()]
+        cid = care.create(db, body.label, "staff" if not body.incident_id else "sos", now, incident_id=body.incident_id,
+                          lat=loc.get("lat"), lng=loc.get("lng"), onset_at=now - body.onset_minutes_ago * 60,
+                          blood_group=body.blood_group, red_flags=flags,
+                          vitals=body.vitals.model_dump(exclude_none=True) if body.vitals else None, notes=body.notes)
+        return care.get(db, cid)
+
+
+@router.post("/care/casualties/{cid}/vitals")
+def care_vitals(cid: str, body: VitalsIn, demo: bool = False):
+    values = body.model_dump(exclude_none=True)
+    if not values:
+        raise HTTPException(422, "Record at least one measured value.")
+    with session(demo) as (db, s):
+        c = care.record_vitals(db, cid, values, _now(s, demo))
+    if not c:
+        raise HTTPException(404, "Unknown casualty.")
+    return c
+
+
+@router.post("/care/casualties/{cid}/status")
+def care_status(cid: str, body: StatusIn, demo: bool = False):
+    with session(demo) as (db, _):
+        c = care.set_status(db, cid, body.status)
+    if not c:
+        raise HTTPException(404, "Unknown casualty.")
+    return c
+
+
+@router.post("/care/casualties/{cid}/handoff")
+def care_handoff(cid: str, body: HandoffIn, demo: bool = False):
+    with session(demo) as (db, s):
+        directory = resources.directory(db, s, demo)
+        h = next((x for x in directory["hospitals"] if x["id"] == body.hospital_id), None)
+        if not h:
+            raise HTTPException(404, "Unknown hospital.")
+        out = care.prepare_handoff(db, cid, h, h["distance_km"], h["eta_min_est"], _now(s, demo), "simulation" if demo else "device")
+    if not out:
+        raise HTTPException(404, "Unknown casualty.")
+    return out
+
+
+@router.post("/care/handoffs/{hid}/received")
+def care_received(hid: str, demo: bool = False):
+    with session(demo) as (db, s):
+        out = care.confirm_received(db, hid, _now(s, demo))
+    if not out:
+        raise HTTPException(404, "Unknown handoff.")
+    return out
+
+
+@router.get("/care/handoffs/{hid}")
+def care_packet(hid: str, response: Response, demo: bool = False):
+    if not re.fullmatch(r"HND-[0-9a-f]{8}", hid):
+        raise HTTPException(404, "Unknown handoff.")
+    with session(demo, False) as (db, _):
+        r = db.execute("SELECT * FROM handoffs WHERE id=?", (hid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "Unknown handoff.")
+    response.headers["Content-Disposition"] = f'attachment; filename="triarch-handoff-{hid}.json"'
+    return {**json.loads(r["packet_json"]), "id": hid, "record_hash": r["record_hash"], "received_at": r["received_at"]}
+
+
+# --- AI reports ------------------------------------------------------------------
+
+
+class ReportIn(Model):
+    kind: Literal["shift", "incident"] = "shift"
+    incident_id: str | None = Field(None, pattern=r"^SOS-[0-9a-f]{10}$")
+    ai: bool = True
+
+
+@router.post("/reports", status_code=201)
+async def report_create(body: ReportIn, demo: bool = False):
+    if body.kind == "incident" and not body.incident_id:
+        raise HTTPException(422, "Choose an incident.")
+    with session(demo, False) as (db, s):
+        now = _now(s, demo)
+        f = reports.facts(db, s, demo, body.kind, body.incident_id, now)
+        offline = bool(s.get("offline"))
+    if body.kind == "incident" and not f["incidents"]:
+        raise HTTPException(404, "Unknown incident.")
+    text, source = await reports.narrative(f, offline) if body.ai else (None, "deterministic (AI not requested)")
+    with session(demo) as (db, _):
+        return reports.store(db, body.kind, body.incident_id, f, text, source, now)
+
+
+@router.get("/reports")
+def report_list(response: Response, demo: bool = False):
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo, False) as (db, _):
+        return rows(db, "SELECT id,kind,subject,created_at,narrative_source,record_hash FROM reports ORDER BY created_at DESC LIMIT 30")
+
+
+@router.get("/reports/{rid}")
+def report_get(rid: str, response: Response, demo: bool = False, format: Literal["json", "md"] = "json"):
+    if not re.fullmatch(r"RPT-[0-9a-f]{8}", rid):
+        raise HTTPException(404, "Unknown report.")
+    with session(demo, False) as (db, _):
+        r = reports.get(db, rid)
+    if not r:
+        raise HTTPException(404, "Unknown report.")
+    if format == "md":
+        return Response(reports.markdown(r), media_type="text/markdown",
+                        headers={"Content-Disposition": f'attachment; filename="triarch-report-{rid}.md"'})
+    return r
+
+
+# --- Blood network ----------------------------------------------------------------
+
+
+class BloodAction(Model):
+    action: Literal["ACCEPT_REQUEST", "DISPATCH_TRANSFER", "CONFIRM_RECEIPT"]
+    request_id: str | None = Field(None, max_length=40)
+    transfer_id: str | None = Field(None, max_length=40)
+
+
+@router.get("/blood/network")
+def blood_network(response: Response, demo: bool = False):
+    """Facilities, FEFO unit list, requests and transfers. Inventory exists in the simulation only."""
+    response.headers["Cache-Control"] = "no-store"
+    with session(demo) as (db, s):
+        directory = resources.directory(db, s, demo)
+    if not demo:
+        return {"source": "none", "facilities": directory["blood_banks"], "units": [], "requests": [], "transfers": [], "audit": [],
+                "note": "No blood bank network is connected. Call the bank to confirm stock."}
+    st = get_blood_bank_state()
+    st = st.model_dump() if hasattr(st, "model_dump") else st
+    units = sorted(st["inventory"], key=lambda u: (u["status"] != "AVAILABLE_RELEASED", u["days_until_expiry"]))
+    keep = ("unit_id", "bank_id", "bank_name", "blood_group_display", "component_type", "component_name", "volume_ml",
+            "expiry_date", "days_until_expiry", "status", "screening_status", "storage_temp_current", "storage_excursion_detected")
+    return {
+        "source": "simulated",
+        "facilities": directory["blood_banks"],
+        "units": [{k: u.get(k) for k in keep} for u in units],
+        "requests": st["requests"],
+        "transfers": st.get("transfers", []),
+        "audit": st.get("audit_log", [])[:15],
+        # Counted from the unit list shown, not from fixture totals.
+        "kpis": {
+            "units_listed": len(units),
+            "available": sum(u["status"] == "AVAILABLE_RELEASED" for u in units),
+            "o_negative_available": sum(u["status"] == "AVAILABLE_RELEASED" and u["blood_group_display"] == "O-" for u in units),
+            "expiring_within_7_days": sum(u["status"] == "AVAILABLE_RELEASED" and 0 <= u["days_until_expiry"] <= 7 for u in units),
+            "quarantined_or_held": sum("QUARANTIN" in u["status"] or "HOLD" in u["status"] for u in units),
+            "storage_excursions": sum(bool(u.get("storage_excursion_detected")) for u in units),
+            "transfers_in_transit": sum("TRANSIT" in t.get("transfer_status", "") for t in st.get("transfers", [])),
+        },
+    }
+
+
+@router.post("/blood/action")
+async def blood_action(body: BloodAction, demo: bool = False):
+    from backend.merge_engine.blood_bank_engine import process_blood_bank_action
+    from backend.merge_engine.models import BloodBankActionRequest
+    from backend.merge_engine.service import broadcast_ws
+
+    if not demo:
+        raise HTTPException(409, "No blood bank network is connected to this gateway.")
+    st = get_blood_bank_state()
+    if body.action in ("ACCEPT_REQUEST", "DISPATCH_TRANSFER") and not any(r.request_id == body.request_id for r in st.requests):
+        raise HTTPException(404, "Unknown request.")
+    if body.action == "CONFIRM_RECEIPT" and not any(t.transfer_id == body.transfer_id for t in st.transfers):
+        raise HTTPException(404, "Unknown transfer.")
+    process_blood_bank_action(BloodBankActionRequest(action=body.action, request_id=body.request_id, transfer_id=body.transfer_id,
+                                                     actor_name="TRIARCH drill console"))
+    with session(demo) as (db, _):
+        digest = append(db, "blood_" + body.action.lower(), body.model_dump())
+    await broadcast_ws("BLOODBANK_UPDATE", {"action": body.action})
+    return {"ok": True, "record_hash": digest, "simulation": True}
+
+
+# --- Link history (failover view) ---------------------------------------------------
+
+
+@router.get("/connectivity/history")
+def connectivity_history(response: Response, demo: bool = False, points: int = 24, step_s: float = 30):
+    """Sliding windows back in time for trend charts. Values come from stored packets only."""
+    response.headers["Cache-Control"] = "no-store"
+    points, step_s = max(4, min(points, 120)), max(5.0, min(step_s, 600.0))
+    with session(demo, False) as (db, s):
+        end = _now(s, demo)
+        series = {n: [] for n in linkhealth.NODES}
+        for i in range(points - 1, -1, -1):
+            t = end - i * step_s
+            for w in linkhealth.windows(db, t):
+                series[w["node"]].append({"ts": t, "status": w["status"], "queue": w.get("queue"), **w["metrics"]})
+    return {"source": "simulated" if demo else "hardware", "step_s": step_s, "window_s": linkhealth.WINDOW_S, "series": series}
