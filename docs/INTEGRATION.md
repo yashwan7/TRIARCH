@@ -10,7 +10,7 @@ Retain the complete new `resq-mesh/` MQTT package as a separately runnable trans
 
 ## Branch coverage
 
-`git merge-base --is-ancestor` confirmed every local and fetched origin branch tip was included in `4fb9f1a` before this review. Thus the missing step was publishing the integrated history to main and reconciling behaviour/documentation, not replaying patches that were already merged. No branch was deleted and no history was force-pushed.
+`git merge-base --is-ancestor` confirmed every local and fetched origin branch tip present during the initial review was included in `4fb9f1a`. A later fetch exposed `feature/sarvam-multilingual`, which was reviewed as a separate, focused feature and merged with one README conflict resolved in favour of the REsq-mesh story. No branch was deleted and no history was force-pushed.
 
 | Branch / contribution | Reviewed tip | Included work |
 |---|---|---|
@@ -29,6 +29,7 @@ Retain the complete new `resq-mesh/` MQTT package as a separately runnable trans
 | local main before review | `d23c801` | Prior merges, presenter guide and lighter map bundle |
 | `integration/demo-ready`, `codex/unoq-gateway` | `dd17d9e` | NXP build/equal-window fixes and actual SRAM check |
 | `claude/resq-mesh` | `4fb9f1a` | All 45 MQTT lab files, tests and prompts |
+| `feature/sarvam-multilingual` | `02284e5` | Optional Sarvam voice input, staff replies, translated reports and offline phrases |
 | origin/main before review | `498453c` | Published PR #2 baseline, an ancestor of all integrated work |
 
 The local Hydrogen branches were behind their remote counterparts. The newer remote tips above are included; stale local pointers were not treated as newer code.
@@ -48,6 +49,7 @@ The local Hydrogen branches were behind their remote counterparts. The newer rem
 | Competing port 8000 / shared data assumptions | Integrated app uses 8000; lab uses 8200 and 8300 with `~/.resq-lab`. Both default to loopback. |
 | Offline map helper | Main console keeps its bundled street layer. Lab helper requires an explicit source that allows offline download and rejects standard OSM raster hosts. [OSMF policy](https://operations.osmfoundation.org/policies/tiles/) prohibits offline prefetch there. |
 | Hardware instructions in old team prompts | Rewritten around the actual ESP assignments, NXP connectivity task, and evidence-based deployment. Unverified UART pins, MQ3 substitutions and actuator claims are removed. |
+| Multilingual response layer | Sarvam voice, translation and TTS are optional and explicit-action only. Emergency state, telemetry, keys, numeric vitals and ledger evidence remain local; cached fixed phrases keep the demo usable without internet. |
 
 ## Correctness fixes made during review
 
@@ -58,6 +60,7 @@ The local Hydrogen branches were behind their remote counterparts. The newer rem
 - Do not mark a presenter-guide step complete when its gateway action fails.
 - Removed random jitter from MQTT fixtures and added a repeatability regression.
 - Made broker integration tests isolate host settings, wait for broker readiness, capture startup logs and clean up processes even when setup fails.
+- Added the multilingual response feature with language/audio validation, local offline phrase manifests and tests; its external API path remains opt-in and bounded.
 
 ## Physical responsibilities and evidence
 
@@ -100,6 +103,7 @@ Dashed edges are incomplete physical integrations, not established live connecti
 Final check results are recorded below before publication. The test environments use disposable data and local fixtures, not real patients or emergency services.
 
 - Integrated Python/API suite: **121 passed, 1 skipped**; the skip is the untrained-model golden vectors.
+- Sarvam multilingual focused suite: **10 passed** after installing the declared `python-multipart` dependency.
 - Frontend state suite: **5 passed**; lint and production build passed.
 - NXP C core: **209 passed**, with AddressSanitizer and UndefinedBehaviorSanitizer. Board source is unchanged from the previously measured SRAM build.
 - MQTT suite: **45 passed**, including the real local-broker workflow and new merge regressions.
