@@ -1,0 +1,23 @@
+{
+  "_note": "MOCK registry for the demo. Names and coordinates are placeholders around the venue; replace them with real nearby hospitals/blood banks (and say on stage that capacity data is simulated).",
+  "hospitals": [
+    {"id": "H1", "name": "City General Hospital (mock)", "lat": 12.9305, "lon": 77.5230, "icu_free": 2, "general_free": 18, "burns_unit": false, "trauma_level": 2},
+    {"id": "H2", "name": "Lakeview Multispeciality (mock)", "lat": 12.9120, "lon": 77.5010, "icu_free": 4, "general_free": 30, "burns_unit": true, "trauma_level": 1},
+    {"id": "H3", "name": "Ring Road Medical Centre (mock)", "lat": 12.9410, "lon": 77.5420, "icu_free": 0, "general_free": 9, "burns_unit": false, "trauma_level": 3},
+    {"id": "H4", "name": "Valley Burns & Trauma Hospital (mock)", "lat": 12.9010, "lon": 77.5300, "icu_free": 1, "general_free": 12, "burns_unit": true, "trauma_level": 1},
+    {"id": "H5", "name": "Hillside Community Hospital (mock)", "lat": 12.9260, "lon": 77.4880, "icu_free": 3, "general_free": 22, "burns_unit": false, "trauma_level": 2}
+  ],
+  "blood_banks": [
+    {"id": "BB1", "name": "District Blood Bank (mock)", "lat": 12.9330, "lon": 77.5180, "units": {"O+": 12, "O-": 2, "A+": 8, "B+": 10, "AB+": 3}},
+    {"id": "BB2", "name": "Red Cross Blood Centre (mock)", "lat": 12.9080, "lon": 77.5120, "units": {"O+": 20, "O-": 6, "A+": 9, "B+": 14, "AB+": 4}},
+    {"id": "BB3", "name": "Lakeview Hospital Blood Bank (mock)", "lat": 12.9125, "lon": 77.5015, "units": {"O+": 7, "O-": 1, "A+": 5, "B+": 6, "AB+": 1}}
+  ],
+  "responders": [
+    {"id": "FIRE-1", "type": "fire", "lat": 12.9200, "lon": 77.5260, "status": "available"},
+    {"id": "FIRE-2", "type": "fire", "lat": 12.9450, "lon": 77.5050, "status": "available"},
+    {"id": "AMB-1", "type": "ambulance", "lat": 12.9290, "lon": 77.5100, "status": "available"},
+    {"id": "AMB-2", "type": "ambulance", "lat": 12.9150, "lon": 77.5350, "status": "available"},
+    {"id": "AMB-3", "type": "ambulance", "lat": 12.9390, "lon": 77.4950, "status": "available"},
+    {"id": "POL-1", "type": "police", "lat": 12.9240, "lon": 77.5190, "status": "available"}
+  ]
+}
