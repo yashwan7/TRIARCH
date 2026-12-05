@@ -14,7 +14,7 @@ Solid edges describe the running software. Dashed edges show planned physical pa
 flowchart LR
   A[ESP32 A · room] -. signed local Wi-Fi .-> I
   B[ESP32 B · corridor and fan] -. signed local Wi-Fi .-> I
-  N[NXP FRDM-MCXN236] -. USB VCOM via powered hub .-> M[Optional heartbeat reader]
+  N[NXP FRDM-MCXN236] <-. LINK/1 request · PRED/1 reply · heartbeat over USB VCOM via powered hub .-> M[NXP host · single serial owner]
   subgraph Gateway[Python gateway · laptop now or UNO Q Linux]
     I[Validate node and sample] --> R[Room rules]
     R --> S[One active SOS]
@@ -22,10 +22,15 @@ flowchart LR
     S --> D[(SQLite history)]
     E --> D
     D --> V[Station and report API]
+    I --> L[Link windows · six metrics]
+    L --> M
+    M --> D
     M --> H[Continuity API]
+    L --> C[Connectivity and evidence API]
   end
   V --> U[REsq-mesh City Command · Response · Energy evidence]
   H --> U
+  C --> U
   V -. proposed Bridge .-> T[UNO Q STM32 and SPI touch panel]
   X[Explicit simulation] --> Y[Same rules with separate drill database]
   Y --> U
@@ -71,3 +76,8 @@ The Energy page reads validated intervals through the station. A difference is c
 The next demo milestone adds inspectable ESP-to-gateway link measurements and an NXP connectivity inference result, with focused TFT pages. [Screen layout, serial responsibility and model evidence plan](DEMO_PLAN.md)
 
 The default REsq-mesh Command UI brings city resources, room observations, response, integrity and optional energy evidence together. City resources carry provenance; simulated dispatch is labelled. The classic room console and engineering tools remain available through explicit routes. The separate MQTT lab in `resq-mesh/` is not wire-compatible with the signed REST ingestion path. Follow [handoff and release checks](HANDOFF.md) before device integration.
+
+
+## Connectivity brain
+
+The gateway computes six link metrics per ESP32 node from signed packets. These are RSSI, delivery ratio, RTT, jitter, max loss burst and availability. Each metric shows the method behind it, and is `null` when its inputs are missing. `python -m backend.triarch_hub.nxp_host <vcom>` is the only process that opens the NXP port. It turns heartbeats into continuity state, sends one `TRIARCH-LINK/1` per reporting node, matches `TRIARCH-PRED/1` replies by request ID and stores every result. The board reports `MODEL_UNAVAILABLE` until a model for these six metrics is approved. The REsq-mesh reference models were verified and found incompatible. See [Connectivity](CONNECTIVITY.md), the [sensor contract](SENSOR_CONTRACT.md) and the [reference model review](../firmware/nxp-connectivity/model/REFERENCE_MODELS.md).

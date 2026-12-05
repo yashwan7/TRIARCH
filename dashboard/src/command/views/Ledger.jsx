@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { Activity, CheckCircle2, Hash, Link2, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import { Badge, Card, Empty, Loading, Row, Stat } from "../ui";
 import { api, demo } from "../api";
+import { usePoll } from "./usePoll";
 import { clock, shortHash, stamp, words } from "../format";
 
 export default function Ledger({ ov, act, busy }) {
   const L = ov.ledger;
+  const ev = usePoll("evidence", 5000, L.count).data;
   const [records, setRecords] = useState(null);
   const [error, setError] = useState("");
   const [kind, setKind] = useState("all");
@@ -32,6 +34,14 @@ export default function Ledger({ ov, act, busy }) {
         <Stat icon={CheckCircle2} tone="teal" label="Signed samples" value={L.verified} note="HMAC verified at ingest" />
         <Stat icon={XCircle} tone={L.rejected ? "red" : "teal"} label="Rejected" value={L.rejected} note="Bad signatures or replays" />
       </div>
+
+      {ev && (
+        <div className="cx-grid k3">
+          <Stat icon={XCircle} tone={ev.integrity.replays ? "amber" : "teal"} label="Replays rejected" value={ev.integrity.replays} note="Sequence already processed" />
+          <Stat icon={ShieldAlert} tone={ev.integrity.bad_signatures ? "red" : "teal"} label="Bad signatures" value={ev.integrity.bad_signatures} note={ev.integrity.nodes.map((n) => (n.node.endsWith("1") ? "A " : "B ") + n.sig_failures).join(" · ")} />
+          <Stat icon={Hash} tone="blue" label="Model provenance" value="None loaded" note="NXP model unavailable · see Connectivity" />
+        </div>
+      )}
 
       <div className="cx-grid wide">
         <Card title="Chain head" icon={Link2}>
