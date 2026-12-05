@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS link_samples(
     tx_fail_streak INTEGER,
     period_ms INTEGER,
     fw TEXT,
-    schema INTEGER
+    schema INTEGER,
+    queue INTEGER
 );
 CREATE INDEX IF NOT EXISTS link_samples_by_node ON link_samples(node,gateway_ts);
 CREATE TABLE IF NOT EXISTS nxp_predictions(
@@ -86,6 +87,45 @@ CREATE TABLE IF NOT EXISTS nxp_predictions(
     source TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS nxp_predictions_by_node ON nxp_predictions(node,id);
+CREATE TABLE IF NOT EXISTS casualties(
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('sos','staff','drill')),
+    incident_id TEXT,
+    created_at REAL NOT NULL,
+    onset_at REAL NOT NULL,
+    lat REAL,
+    lng REAL,
+    status TEXT NOT NULL DEFAULT 'waiting',
+    vitals_json TEXT NOT NULL DEFAULT '{}',
+    vitals_at REAL,
+    vitals_by TEXT,
+    red_flags_json TEXT NOT NULL DEFAULT '[]',
+    blood_group TEXT,
+    notes TEXT
+);
+CREATE INDEX IF NOT EXISTS casualties_by_status ON casualties(status,created_at);
+CREATE TABLE IF NOT EXISTS handoffs(
+    id TEXT PRIMARY KEY,
+    casualty_id TEXT NOT NULL REFERENCES casualties(id),
+    hospital_id TEXT NOT NULL,
+    hospital_name TEXT NOT NULL,
+    prepared_at REAL NOT NULL,
+    received_at REAL,
+    packet_json TEXT NOT NULL,
+    record_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS handoffs_by_casualty ON handoffs(casualty_id,prepared_at);
+CREATE TABLE IF NOT EXISTS reports(
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    subject TEXT,
+    created_at REAL NOT NULL,
+    report_json TEXT NOT NULL,
+    narrative TEXT,
+    narrative_source TEXT NOT NULL,
+    record_hash TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS incident_messages(
     id INTEGER PRIMARY KEY,
     incident_id TEXT,
@@ -110,7 +150,7 @@ CREATE TABLE IF NOT EXISTS incident_translations(
 );
 CREATE VIEW IF NOT EXISTS events AS SELECT id,ts,kind,node,record_hash FROM readings WHERE kind!='sample';
 """
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _initialized = set()
 
 
@@ -142,6 +182,9 @@ def session(demo=False, write=True):
         ):
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA + f"PRAGMA user_version={SCHEMA_VERSION};")
+            # Additive column for databases created at schema 5.
+            if "queue" not in {r[1] for r in db.execute("PRAGMA table_info(link_samples)")}:
+                db.execute("ALTER TABLE link_samples ADD COLUMN queue INTEGER")
             db.execute(
                 "INSERT OR IGNORE INTO chain_tip SELECT 1,id,record_hash FROM readings ORDER BY id DESC LIMIT 1"
             )

@@ -1,5 +1,7 @@
 import { Activity, Cpu, Gauge, GitCompare, Network, Radio, ShieldQuestion, Timer, Waves, Wifi, WifiOff, Zap } from "lucide-react";
-import { Badge, Card, Empty, Loading, Row, Stat } from "../ui";
+import { Badge, Card, Empty, Loading, Row, Seg, Stat } from "../ui";
+import { LineChart, Legend } from "../charts";
+import { useState } from "react";
 import { ago, num, stamp, words } from "../format";
 import { demo } from "../api";
 import { usePoll } from "./usePoll";
@@ -66,7 +68,39 @@ function NodeLink({ w, definitions }) {
   );
 }
 
-export default function Connectivity({ ov, lost }) {
+const TREND = {
+  pdr: [{ key: "a", label: "Node A", color: "#2dd4bf", unit: " %", digits: 1 }, { key: "b", label: "Node B", color: "#a78bfa", unit: " %", digits: 1 }],
+};
+
+function Trends({ revision }) {
+  const [metric, setMetric] = useState("pdr");
+  const h = usePoll("connectivity/history?points=30&step_s=20", 10000, revision).data;
+  if (!h) return <Loading lines={3} />;
+  const scale = metric === "pdr" || metric === "availability" ? 100 : 1;
+  const a = h.series.node_breathe_1 || [];
+  const b = h.series.node_breathe_2 || [];
+  const points = a.map((p, i) => ({ ts: p.ts, a: p[metric] == null ? null : p[metric] * scale, b: b[i]?.[metric] == null ? null : b[i][metric] * scale }));
+  const unit = { pdr: " %", availability: " %", rssi_dbm: " dBm", rtt_ms: " ms", jitter_ms: " ms", max_loss_burst: "" }[metric];
+  const series = TREND.pdr.map((s) => ({ ...s, unit }));
+  return (
+    <>
+      <Seg label="Metric" value={metric} onChange={setMetric} options={[["pdr", "Delivery"], ["availability", "Availability"], ["rssi_dbm", "RSSI"], ["rtt_ms", "RTT"], ["jitter_ms", "Jitter"]]} />
+      <div style={{ marginTop: 10 }}>
+        {points.some((p) => p.a != null || p.b != null) ? (
+          <>
+            <LineChart points={points} series={series} domain={metric === "pdr" || metric === "availability" ? [0, 100] : undefined} />
+            <Legend series={series} />
+          </>
+        ) : (
+          <Empty icon={Activity} title="No samples in this period">Trends use stored packets only.</Empty>
+        )}
+      </div>
+      <p className="cx-faint" style={{ marginTop: 6 }}>{h.window_s} s windows sampled every {h.step_s} s.</p>
+    </>
+  );
+}
+
+export default function Connectivity({ ov, lost, act, busy }) {
   const { data, failed } = usePoll("connectivity", 5000, ov.ledger.count);
   if (!data) return failed ? <Empty icon={WifiOff} title="Connectivity unavailable">The gateway did not return link data.</Empty> : <Loading lines={6} />;
   const n = data.nxp;
@@ -116,6 +150,25 @@ export default function Connectivity({ ov, lost }) {
             ))}
           </div>
           <p className="cx-faint" style={{ marginTop: 8 }}>Details: {model.doc}</p>
+        </Card>
+      </div>
+      <div className="cx-grid wide">
+        <Card title="Link trends" icon={Activity} sub="per node">
+          <Trends revision={ov.ledger.count} />
+        </Card>
+        <Card title="Store and forward" icon={WifiOff}>
+          <p className="cx-help">Nodes queue signed packets while the gateway is unreachable and replay them in order. The gateway accepts each sequence once and rejects duplicates, so a replay never double-counts.</p>
+          <div className="cx-rows" style={{ marginTop: 8 }}>
+            {data.nodes.map((w) => (
+              <Row key={w.node} label={(NAME[w.node] || w.node) + " queue"}>{w.queue == null ? "Not reported" : w.queue + " packets"}</Row>
+            ))}
+          </div>
+          {demo && (
+            <button style={{ marginTop: 10 }} disabled={busy} onClick={() => act("demo/reconnect", {}, "Offline batch replayed · duplicates rejected")}>
+              <WifiOff />
+              Replay an offline batch (drill)
+            </button>
+          )}
         </Card>
       </div>
       <Card title="Metric definitions" icon={Zap}>
