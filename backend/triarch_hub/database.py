@@ -52,6 +52,40 @@ CREATE TABLE IF NOT EXISTS pharmacy_stock(
     PRIMARY KEY(pharmacy_id,item)
 );
 CREATE INDEX IF NOT EXISTS pharmacy_stock_by_category ON pharmacy_stock(category);
+CREATE TABLE IF NOT EXISTS link_samples(
+    id INTEGER PRIMARY KEY,
+    node TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    device_ts REAL NOT NULL,
+    gateway_ts REAL NOT NULL,
+    rssi_dbm INTEGER,
+    rtt_ms REAL,
+    tx_attempts INTEGER,
+    tx_fail_streak INTEGER,
+    period_ms INTEGER,
+    fw TEXT,
+    schema INTEGER
+);
+CREATE INDEX IF NOT EXISTS link_samples_by_node ON link_samples(node,gateway_ts);
+CREATE TABLE IF NOT EXISTS nxp_predictions(
+    id INTEGER PRIMARY KEY,
+    request_id INTEGER NOT NULL,
+    node TEXT NOT NULL,
+    window_start REAL NOT NULL,
+    window_end REAL NOT NULL,
+    sent_at REAL NOT NULL,
+    received_at REAL,
+    state TEXT NOT NULL,
+    model_version TEXT,
+    score_permille INTEGER,
+    risk_permille INTEGER,
+    confidence_permille INTEGER,
+    request_line TEXT NOT NULL,
+    response_line TEXT,
+    error TEXT,
+    source TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS nxp_predictions_by_node ON nxp_predictions(node,id);
 CREATE TABLE IF NOT EXISTS incident_messages(
     id INTEGER PRIMARY KEY,
     incident_id TEXT,
@@ -80,13 +114,16 @@ SCHEMA_VERSION = 5
 _initialized = set()
 
 
-@contextmanager
-def session(demo=False, write=True):
+def db_path(demo=False):
     path = Path(
         os.getenv("TRIARCH_DB", Path(__file__).resolve().parents[1] / "data/triarch.db")
     )
-    if demo:
-        path = path.with_name(path.stem + "-drill.db")
+    return path.with_name(path.stem + "-drill.db") if demo else path
+
+
+@contextmanager
+def session(demo=False, write=True):
+    path = db_path(demo)
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=8)
     db.row_factory = sqlite3.Row

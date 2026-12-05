@@ -1,17 +1,21 @@
 import { CheckCircle2, Circle, Play } from "lucide-react";
 import { demo } from "./api";
 
-// Five-minute walkthrough (docs/HACKBITES_FOCUS.md) mapped onto TRIARCH Command.
+// 60–90 second REsq-mesh demo (docs/DEMO_90S.md). Drill steps run only in the simulation.
 const STEPS = [
-  { t: "0:00", title: "City Command", say: "One building, its sensors and the response network around it. Every number shows its source.", view: "city" },
-  { t: "0:30", title: "BreatheNet room", say: "Two signed ESP32 nodes, freshness and recorded trends. A dash means unavailable.", view: "air" },
-  { t: "1:00", title: "Smoke drill opens an SOS", say: "A labelled drill input raises the air warning and opens a local SOS.", view: "response", run: ["breathenet/simulate-hazard", { scenario: "SMOKE" }, "Drill: smoke alert"], demoOnly: true },
-  { t: "1:40", title: "Acknowledge and dispatch", say: "Acknowledge, assign an offered unit and point to the elapsed time.", view: "response" },
-  { t: "2:20", title: "Resources on the map", say: "Nearest emergency care, matching blood groups and pharmacy stock, straight-line ETAs.", view: "city" },
-  { t: "3:00", title: "Room check and report", say: "Return to normal, resolve after the room check and download the JSON integrity report.", view: "response", run: ["breathenet/simulate-hazard", { scenario: "NORMAL" }, "Drill: normal conditions"], demoOnly: true },
-  { t: "3:40", title: "Tamper-evident ledger", say: "Simulate tampering and show the chain break, then restore.", view: "trust" },
-  { t: "4:15", title: "Energy evidence", say: "Measured vs estimated: mean power, covered time and the signed difference.", view: "carbon" },
-  { t: "4:45", title: "Works offline", say: "Start a WAN loss drill. Local actions and history keep working.", view: "response", run: ["resilience/toggle", { offline: true }, "WAN loss drill started"], demoOnly: true },
+  { t: "0:00", title: "Healthy nodes and NXP", say: "Node A and Node B report signed packets; the NXP heartbeat and six link metrics are live.", view: "link" },
+  { t: "0:08", title: "Smoke alert opens an SOS", say: "A labelled smoke drill crosses the room rule twice and opens a local SOS.", view: "response", run: ["breathenet/simulate-hazard", { scenario: "SMOKE" }, "Drill: smoke alert"], demoOnly: true },
+  { t: "0:16", title: "Signed evidence", say: "Every sample is HMAC-verified and hash-chained; replays and bad signatures are counted.", view: "trust" },
+  { t: "0:24", title: "Response queue", say: "The incident has a stable ID, its opening reason and a running timer.", view: "response" },
+  { t: "0:30", title: "Connectivity state", say: "The NXP answers each window. With no approved model it says so instead of guessing.", view: "link" },
+  { t: "0:38", title: "Internet off", say: "Start the WAN loss drill. The gateway, database and SOS keep working locally.", view: "response", run: ["resilience/toggle", { offline: true }, "WAN loss drill started"], demoOnly: true },
+  { t: "0:46", title: "Fan relay on", say: "Command the exhaust fan on.", view: "air", run: ["breathenet/control", { auto_mode: false, fan_relay: 1 }, "Fan relay commanded ON"], demoOnly: true },
+  { t: "0:52", title: "ACS712 feedback", say: "Measured current, not the command, is the feedback.", view: "air" },
+  { t: "0:58", title: "Acknowledge", say: "Acknowledge the incident. The timeline records who and when.", view: "response" },
+  { t: "1:05", title: "Room check", say: "Return the room to normal so fresh readings allow resolution.", view: "response", run: ["breathenet/simulate-hazard", { scenario: "NORMAL" }, "Drill: normal conditions"], demoOnly: true },
+  { t: "1:12", title: "Resolve and export", say: "Resolve after the room check and download the signed JSON report.", view: "response" },
+  { t: "1:20", title: "Timeline and integrity", say: "Close on the report timeline, the capsule signature and an intact ledger.", view: "trust" },
+  { t: "1:28", title: "Restore", say: "End the WAN drill and return the fan to automatic.", view: "city", run: ["resilience/toggle", { offline: false }, "WAN drill ended"], demoOnly: true },
 ];
 
 export default function DemoGuide({ go, act, busy, close, done, setDone }) {
