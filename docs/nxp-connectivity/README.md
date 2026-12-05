@@ -142,6 +142,8 @@ Overrides: `--port /dev/cu.usbmodemXXXX`, `--probe <serial>`, `--diag`, and the 
 
 Round-trip times are measured on the host and include USB latency. The test is checked in CI against `tests/nxp-connectivity/board_emulator.c` (the real portable core plus `main.c`'s reply rules) and against a faulty fake that must fail.
 
+**Verified on the owner's board (Dec 5, 2026, 20:27 IST).** `scripts/nxp_bringup.sh` on the Mac found GCC 14.2.rel1 (`~/.mcuxpressotools`), `~/mcuxpresso/SDK_MCXN236`, CMake 3.30 and LinkServer 26.9.130, and selected probe `FIK54L1PUAFFP` (MCU-LINK FRDM-MCXN236, CMSIS-DAP V3.146) with VCOM `/dev/cu.usbmodemFIK54L1PUAFFP3`. SRAM image: text 16,068 B, data 96 B, bss 1,408 B; one load segment at `0x20000000`. LinkServer saw heartbeats 0–3, and the self-test then passed all seven checks (heartbeat 4, 5, 6; complete → `model_unavailable`; missing → `insufficient`; replay and malformed → silence; stale → `insufficient`; alive → `model_unavailable`). Host-measured round trips were 12.9–13.8 ms including USB. Inputs were the test fixture, not radio data. The flash image has not been programmed yet. SDK driver files still emit unused-parameter warnings; the TRIARCH sources do not.
+
 Still manual: pull the USB lead during a send, reconnect, press reset, and confirm the heartbeat restarts at 0 and the self-test passes again; then repeat through the powered hub from the UNO Q.
 
 ## Open interface questions (for Codex/owner before freezing)
