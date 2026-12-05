@@ -6,6 +6,12 @@ project(triarch_nxp_connectivity C)
 # Same SDK file set and verified FRDM pin/clock sources as firmware/nxp-heartbeat.
 set(MCUX_SDK_ROOT "" CACHE PATH "Path to the extracted MCUXpresso SDK for MCXN236")
 option(TRIARCH_LINK_DIAG "Emit TRIARCH-NXPDIAG/1 inference cycle counts after each result" OFF)
+option(TRIARCH_NXP_FLASH "Link a persistent flash image instead of the SRAM bench image" OFF)
+if(TRIARCH_NXP_FLASH)
+    set(TRIARCH_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/flash.ld")
+else()
+    set(TRIARCH_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/sram.ld")
+endif()
 set(device "${MCUX_SDK_ROOT}/devices/MCXN236")
 set(drivers "${device}/drivers")
 set(board "${MCUX_SDK_ROOT}/boards/frdmmcxn236/demo_apps/hello_world")
@@ -42,6 +48,6 @@ target_compile_options(triarch_nxp_connectivity PRIVATE ${arch_flags} -Os -std=c
     -Wall -Wextra -ffunction-sections -fdata-sections)
 target_link_options(triarch_nxp_connectivity PRIVATE
     ${arch_flags} -nostartfiles -Wl,--gc-sections -Wl,-Map=triarch_nxp_connectivity.map
-    --specs=nano.specs --specs=nosys.specs "-T${CMAKE_CURRENT_SOURCE_DIR}/sram.ld"
+    --specs=nano.specs --specs=nosys.specs "-T${TRIARCH_LINKER_SCRIPT}"
 )
-set_target_properties(triarch_nxp_connectivity PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/sram.ld")
+set_target_properties(triarch_nxp_connectivity PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${TRIARCH_LINKER_SCRIPT}")

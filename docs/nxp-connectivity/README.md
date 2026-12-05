@@ -109,19 +109,40 @@ arm-none-eabi-size -A .triarch/nxp-connectivity/triarch_nxp_connectivity.elf
 arm-none-eabi-readelf -lW .triarch/nxp-connectivity/triarch_nxp_connectivity.elf  # load segment must be 0x20000000
 ```
 
-**Measured build (Dec 4, 2026, built on the owner's Mac by Codex in the `unoq-gateway` worktree):** `arm-gnu-toolchain-14.2.rel1-darwin-arm64` (GCC 14.2.1) against `~/mcuxpresso/SDK_MCXN236`. `arm-none-eabi-size -A` gives `.text` 16,308 B, `.data` 96 B, `.bss` 1,408 B and `.ARM.exidx` 8 B. One load segment at `0x20000000` holds 0x401c B file and 0x45a0 B (17,824 B) in memory. That is 17.4 KiB of the 128 KiB SRAM, plus the 4 KiB stack reserved by `sram.ld`. Flash use is 0 because the image is SRAM-only, like the heartbeat. A flash variant is out of scope until requested. The SDK calls `LPUART_TransferCreateHandle`, `LPUART_TransferStartRingBuffer`, `LPUART_TransferReceiveNonBlocking` and `SysTick_Config` compiled and linked against this SDK.
+**Measured build (Dec 4, 2026, built on the owner's Mac by Codex in the `unoq-gateway` worktree):** `arm-gnu-toolchain-14.2.rel1-darwin-arm64` (GCC 14.2.1) against `~/mcuxpresso/SDK_MCXN236`. `arm-none-eabi-size -A` gives `.text` 16,308 B, `.data` 96 B, `.bss` 1,408 B and `.ARM.exidx` 8 B. One load segment at `0x20000000` holds 0x401c B file and 0x45a0 B (17,824 B) in memory. That is 17.4 KiB of the 128 KiB SRAM, plus the 4 KiB stack reserved by `sram.ld`. Flash use is 0 because the image is SRAM-only, like the heartbeat. A flash variant is now available with `-DTRIARCH_NXP_FLASH=ON` (see Device bring-up). The SDK calls `LPUART_TransferCreateHandle`, `LPUART_TransferStartRingBuffer`, `LPUART_TransferReceiveNonBlocking` and `SysTick_Config` compiled and linked against this SDK.
 
 Cycle counts: configure with `-DTRIARCH_LINK_DIAG=ON`. After each result the board then prints `TRIARCH-NXPDIAG/1 infer_cycles <n>` from the DWT counter. The Dec 4 physical SRAM check reported **54 cycles for the disabled-model stub** on one request. This is not a neural-network benchmark. Parser timing, a trained model's timing and worst-case timing remain pending.
 
-## Device bring-up (when the owner asks; do not flash otherwise)
+## Device bring-up (one command)
 
-1. Build as above. Check that the load segment is at `0x20000000`.
-2. Run it the same way as the heartbeat (`LinkServer run ... --mode serial:$NXP_SERIAL_PORT:115200 --pass-mark 'TRIARCH-NXP/1 3'`). Confirm the heartbeat counts up.
-3. Open the VCOM read-write at 115200 8N1. Send `TRIARCH-LINK/1 1 1764850000000 1764850010000 20 -61000 975 12500 2300 2 990\r\n` and expect `TRIARCH-PRED/1 1 none model_unavailable -1 -1 -1`.
-4. Resend the same line. Expect no reply (replay).
-5. Send the same line with ID 2 and `-1` RSSI. Expect `insufficient`.
-6. Pull the USB lead during a send and reconnect. Then press reset. The heartbeat must restart at 0 and a new request must be answered.
-7. Repeat steps 3–6 through the powered hub from the UNO Q.
+`scripts/nxp_bringup.sh` runs on the computer the FRDM's MCU-Link USB port is plugged into (the Mac bench or the UNO Q). It finds the Arm GCC, SDK, CMake/Ninja and LinkServer, picks the MCU-Link probe and its VCOM port, builds, checks the load segments, loads the image, and runs the hardware self-test. Everything it prints is also written to `.triarch/nxp-bringup.log`.
+
+```sh
+scripts/nxp_bringup.sh                  # SRAM image: temporary, a reset/power loss returns to the old flash program
+scripts/nxp_bringup.sh --serve          # ...then run the gateway's NXP host on the same port
+scripts/nxp_bringup.sh --flash          # persistent flash image; asks you to type FLASH first
+scripts/nxp_bringup.sh --test-only      # self-test whatever is already running on the board
+```
+
+Overrides: `--port /dev/cu.usbmodemXXXX`, `--probe <serial>`, `--diag`, and the env vars `ARM_GCC`, `MCUX_SDK_ROOT`, `LINKSERVER`, `CMAKE`, `PYTHON`.
+
+**Flash image.** `-DTRIARCH_NXP_FLASH=ON` links `flash.ld`: code, read-only data and the `.data` load image in the 1 MiB flash at `0x00000000` (size from `MCXN236_features.h`), `.data`/`.bss`/stack in the same 128 KiB SRAM window as the bench image. The SDK's MCUXpresso `ResetISR` sets VTOR from the vector table and copies `.data` through the section table, the same mechanism the SRAM image uses. The default build is still the SRAM image. Flash is programmed only when the owner runs `--flash` and confirms.
+
+**Hardware self-test** (`python -m backend.triarch_hub.nxp_selftest <port>`, also run by the script). It holds the same lock as `nxp_host`/`continuity`, writes nothing to the database, and uses a fixed TEST FIXTURE, not measured radio data:
+
+| Check | Sent | Required |
+|---|---|---|
+| heartbeat | — | `TRIARCH-NXP/1 n` counting up by 1 |
+| complete | full request | `model_unavailable -1 -1 -1` (no model) or `ready` with permille values |
+| missing | RSSI `-1` | `insufficient -1 -1 -1` |
+| replay | same ID again | no reply |
+| malformed | bad fields | no reply |
+| stale | window 120 s behind | `insufficient -1 -1 -1` |
+| alive | later valid request | answered (board not wedged) |
+
+Round-trip times are measured on the host and include USB latency. The test is checked in CI against `tests/nxp-connectivity/board_emulator.c` (the real portable core plus `main.c`'s reply rules) and against a faulty fake that must fail.
+
+Still manual: pull the USB lead during a send, reconnect, press reset, and confirm the heartbeat restarts at 0 and the self-test passes again; then repeat through the powered hub from the UNO Q.
 
 ## Open interface questions (for Codex/owner before freezing)
 
