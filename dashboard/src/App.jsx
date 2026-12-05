@@ -22,6 +22,7 @@ import {
   Gauge,
   History,
   Hospital,
+  Languages,
   LayoutDashboard,
   Monitor,
   Radio,
@@ -54,6 +55,9 @@ import {
   stamp,
 } from "./consoleState.js";
 import ward from "./room.svg";
+import PatientVoicePanel from "./lang/PatientVoicePanel";
+import StaffReplyPanel from "./lang/StaffReplyPanel";
+import TranslatedReportView from "./lang/TranslatedReportView";
 import "./triarch.css";
 import "./station.css";
 
@@ -725,8 +729,9 @@ function Report({ id, revision, lost }) {
         }
       />
       <Value label="Local ledger" value={r.integrity.ledger_status} />
+      <TranslatedReportView incidentId={id} revision={revision} />
       <a
-        className="button primary"
+        className="button primary tri-lang-noprint"
         download={"triarch-incident-" + id + ".json"}
         href={url("response/incidents/" + id + "/report")}
       >
@@ -739,6 +744,8 @@ function Report({ id, revision, lost }) {
 
 function ResponsePage({ d, active, open, show, act, disabled, lost }) {
   const [filter, set] = useState("all");
+  const [patientLang, setPatientLang] = useState("kn-IN");
+  const [msgRev, setMsgRev] = useState(0);
   return (
     <div className="layout">
       <Box title="Current response" icon={BellRing} historical={lost}>
@@ -855,6 +862,22 @@ function ResponsePage({ d, active, open, show, act, disabled, lost }) {
             (x) => filter === "all" || x.status === filter,
           )}
           open={open}
+        />
+      </Box>
+      <Box title="Patient multilingual message" icon={Languages} historical={lost}>
+        <PatientVoicePanel
+          activeIncidentId={active?.id || null}
+          lang={patientLang}
+          onLangChange={setPatientLang}
+          onMessageSaved={() => setMsgRev((n) => n + 1)}
+        />
+      </Box>
+      <Box title="Staff reply & translation" icon={Languages} historical={lost}>
+        <StaffReplyPanel
+          activeIncidentId={active?.id || null}
+          lang={patientLang}
+          onLangChange={setPatientLang}
+          refreshSignal={msgRev}
         />
       </Box>
     </div>

@@ -52,3 +52,16 @@ PYTHONPATH=resq-mesh .venv/bin/python -m pytest --import-mode=importlib -q resq-
 ```
 
 [Architecture](docs/ARCHITECTURE.md) · [Team handoff](docs/HANDOFF.md) · [NXP evidence](docs/nxp-connectivity/INTEGRATION_REVIEW.md) · [ESP32 bench evidence](docs/ESP32_BENCH.md) · [Energy method](docs/ENERGY_EVIDENCE.md)
+
+## Optional multilingual response layer
+
+The Sarvam branch adds patient voice input, staff replies with speech synthesis, and translated printable incident reports for English, Kannada, Hindi, Tamil and Telugu. It is an optional response layer on the integrated console; SOS, acknowledgement, resolution, telemetry, ledger chaining and cached fixed phrases remain local when Sarvam is unavailable.
+
+Enable it only with an explicit `.env` opt-in and fictional, non-clinical demo text:
+
+```dotenv
+SARVAM_API_KEY=your_sarvam_key_here
+SARVAM_ALLOW_CLINICAL_DATA=true
+```
+
+The feature sends data only after the operator chooses the action. Room signing keys, tokens, raw vitals, incident IDs, timestamps and ledger hashes stay local. The detailed 60-second multilingual demo and privacy boundaries are documented in the Sarvam commits and the response UI; verify translations with staff before treating them as operational communication.

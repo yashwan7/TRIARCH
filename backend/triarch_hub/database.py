@@ -52,9 +52,31 @@ CREATE TABLE IF NOT EXISTS pharmacy_stock(
     PRIMARY KEY(pharmacy_id,item)
 );
 CREATE INDEX IF NOT EXISTS pharmacy_stock_by_category ON pharmacy_stock(category);
+CREATE TABLE IF NOT EXISTS incident_messages(
+    id INTEGER PRIMARY KEY,
+    incident_id TEXT,
+    request_kind TEXT NOT NULL CHECK(request_kind IN ('sos','non_emergency')),
+    role TEXT NOT NULL CHECK(role IN ('patient','staff')),
+    language_code TEXT NOT NULL,
+    original_text TEXT NOT NULL,
+    english_text TEXT NOT NULL,
+    translated_text TEXT NOT NULL,
+    offline_fallback INTEGER NOT NULL DEFAULT 0,
+    reviewed INTEGER NOT NULL DEFAULT 1,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS incident_messages_by_inc ON incident_messages(incident_id, id DESC);
+CREATE TABLE IF NOT EXISTS incident_translations(
+    incident_id TEXT NOT NULL,
+    lang TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    numbers_preserved INTEGER NOT NULL,
+    created_ts REAL NOT NULL,
+    PRIMARY KEY(incident_id, lang)
+);
 CREATE VIEW IF NOT EXISTS events AS SELECT id,ts,kind,node,record_hash FROM readings WHERE kind!='sample';
 """
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _initialized = set()
 
 
