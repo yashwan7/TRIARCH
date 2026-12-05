@@ -10,8 +10,16 @@ def gateway_key():
     configured = os.getenv("TRIARCH_CAPSULE_KEY")
     if configured:
         return configured
-    folder = Path(__file__).resolve().parents[2] / ".triarch"
-    folder.mkdir(mode=0o700, exist_ok=True)
+    # Vercel's deployed bundle is read-only. Keep the demo fallback in the
+    # platform's writable temporary directory; production deployments should
+    # set TRIARCH_CAPSULE_KEY so signatures remain stable across instances.
+    configured_folder = os.getenv("TRIARCH_STATE_DIR")
+    folder = Path(configured_folder) if configured_folder else Path("/tmp/.triarch")
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        # Last-resort in-memory key for read-only or unusual runtimes.
+        return secrets.token_hex(32)
     path = folder / "capsule.key"
     if not path.exists():
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
