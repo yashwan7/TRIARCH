@@ -1,0 +1,7 @@
+.vercel/python
+.vercel/.env*
+.venv
+dashboard/node_modules
+node_modules
+**/__pycache__
+**/*.pyc
