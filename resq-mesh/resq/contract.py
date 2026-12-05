@@ -1,8 +1,10 @@
 """The shared contract: MQTT topic names and message field lists.
 
-Firmware (ESP32 / FRDM), gateway, city console and simulator must all match this file.
+The standalone MQTT lab's gateway, city console and simulator match this file.
+Physical firmware uses the root integration contract until an adapter is validated.
 If you change anything here, update CONTRACT.md and tell the whole team.
 """
+import math
 
 HAZARDS = ("gas", "fire", "overload", "distress")
 
@@ -46,3 +48,19 @@ ACK_FIELDS = ("sos_id", "hospital", "blood_bank", "eta_min", "responders")
 
 def missing_fields(payload: dict, fields: tuple) -> list:
     return [f for f in fields if f not in payload]
+
+
+def valid_environment(payload) -> bool:
+    """Reject malformed lab telemetry before it can poison the live snapshot."""
+    if not isinstance(payload, dict) or missing_fields(payload, ENV_FIELDS):
+        return False
+    for name in ("mq135", "mq3", "temp", "hum", "sound", "lux", "ts"):
+        value = payload[name]
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return False
+    return (payload["mq135"] >= 0 and payload["mq3"] >= 0 and payload["ts"] >= 0
+            and 0 <= payload["hum"] <= 100 and 0 <= payload["sound"] <= 100
+            and 0 <= payload["lux"] <= 1000
+            and type(payload["score"]) is int and 0 <= payload["score"] <= 100
+            and type(payload["level"]) is int and 0 <= payload["level"] <= 3
+            and type(payload["flame"]) is bool and type(payload["relay_on"]) is bool)

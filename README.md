@@ -1,36 +1,44 @@
-# TRIARCH · Hospital room response
+# REsq-mesh · TRIARCH
 
-When someone raises an SOS, ward staff can see the room, acknowledge the alert and save a timeline on the local gateway. Facilities staff can compare the energy used by a single model fan. **Health** is the primary theme. Energy measurement supports the same room.
+**A local emergency-response system connecting building observations, signed SOS records and a city response console.** Health and connectivity are the main themes. BreatheNet supplies environmental context; fan energy measurement is a secondary feature. TRIARCH is the repository and integration name.
 
-## Run the console
+The main workflow is **observe → raise SOS → review nearby resources → acknowledge → check the room → resolve → export evidence**. The default console opens City Command. Resource availability and vehicle dispatch are demonstrations unless a verified source is explicitly shown; an SOS does not contact emergency services.
 
-Install Python 3.11 and Node 22.12+ with npm. The first setup downloads dependencies. From the repository root run
+## Start the integrated project
+
+Install Python 3.11+ and Node 22.12+ with npm. From this repository root:
 
 ```sh
 ./scripts/start.sh
 ```
 
-| Open | What to try |
+| Open | Purpose |
 |---|---|
-| [TRIARCH Command](http://127.0.0.1:8000/?mode=demo) | City map with hospitals, pharmacies, blood banks and ambulances, plus BreatheNet, Response, Carbon, Ledger and Copilot. See the [console guide](docs/COMMAND_CONSOLE.md). |
-| [Ward overview](http://127.0.0.1:8000/?classic=1) | Device mode opens by default. Missing measurements display a dash. Select All sensors for the complete inventory. |
-| [Simulation](http://127.0.0.1:8000/?classic=1&mode=demo) | Run a labelled drill without hardware. Raise SOS, acknowledge it, confirm a room check, then export the JSON report from Response. |
-| [Energy](http://127.0.0.1:8000/?classic=1&mode=demo#energy) | Expand the simulated fan comparison. Inspect both period IDs, measured coverage and the signed difference. |
-| [Compact display](http://127.0.0.1:8000/kiosk) | Browser layout for a small screen. The physical touch panel still needs electrical validation and a driver. |
+| [REsq-mesh Command](http://127.0.0.1:8000/) | Default device mode: City Command, room observations, response history, integrity and secondary energy evidence. Missing readings stay unavailable. |
+| [Isolated simulation](http://127.0.0.1:8000/?mode=demo) | Named drills, simulated resources and a separate drill database. The presenter guide opens from the console. |
+| [Room console](http://127.0.0.1:8000/?classic=1) | The earlier focused room UI, retained with its accessibility and energy improvements. |
+| [Compact browser view](http://127.0.0.1:8000/kiosk) | Software view only. The physical 2.8-inch TFT driver and wiring remain pending. |
 
-The browser assets, rules and SQLite history run locally after setup. Keep this unauthenticated prototype on loopback. Use fictional drills. Clinical care, certified alarms and real emergency dispatch remain outside the prototype. Physical controls are held.
+The gateway runs locally on UNO Q Linux or a laptop. It uses signed REST packets, SQLite, a local API and bundled browser assets. No MQTT broker is needed for this default path. The UNO Q already running over USB has an earlier deployment; pulling this repository does not update that board automatically.
 
-## Project guide
+## One architecture for the team
 
-- [Five-minute demonstration](docs/HACKBITES_FOCUS.md), [connectivity model and TFT plan](docs/DEMO_PLAN.md) and [architecture](docs/ARCHITECTURE.md)
-- [Integration handoff](docs/HANDOFF.md) and [team assignments](docs/WORK_SPLIT.md)
-- [Wiring review R0.4](docs/wiring/README.md) and [printable diagrams](output/pdf/TRIARCH-wiring-review.pdf). Pending checks are marked HOLD.
-- [UNO Q and NXP bench history](docs/BRAIN_BRINGUP.md), [heartbeat monitor](docs/CONTINUITY.md) and [ESP32 USB bench history](docs/ESP32_BENCH.md)
-- [Sources](docs/SOURCES.md) and [original proposal](docs/original-brief.txt)
+Read **[the consolidated integration and branch review](docs/INTEGRATION.md)** first. It records all incorporated branches, conflicts, fixes, checks and unfinished hardware work.
 
-## Verify a checkout
+- **ESP32 A:** OLED, RC522, DHT11, flame, MQ135, LDR and red LED.
+- **ESP32 B:** NEO-6 GPS, sound, ultrasonic, IR obstacle, PIR, MQ7, relay, ACS712 and the reported 12 V / 0.8 A fan.
+- **UNO Q:** gateway, storage, node validation, network-feature calculation and eventual TFT interface.
+- **NXP FRDM-MCXN236:** six-feature connectivity inference and heartbeat. A request/reply SRAM test passed; the trained int8 model is not available yet.
 
-After initial setup run the following commands. The test requirements include dependencies for the inherited model tests.
+These are responsibilities, not new pin instructions. The [wiring review](docs/wiring/README.md) still governs electrical holds. MQ3 is not fitted; MQ7 is not a substitute for MQ3. No servo is required by the current hardware milestone. RFID taps do not establish a reliable occupancy census.
+
+## Included MQTT transport lab
+
+Claude's complete package is retained in **[resq-mesh/](resq-mesh/README.md)**. It demonstrates broker → building gateway → city console → acknowledgement with fixed simulator scenarios. It runs independently on ports 8200/8300, with its own databases. Its MQTT/HMAC format is **not interchangeable** with the integrated gateway's signed REST format.
+
+Its historical FRDM safety-core and MQ3/servo assumptions are simulation fixtures, not the hardware plan. A measured-data adapter and durable replay recovery are needed before this package can replace the integrated hardware path. Keeping it runnable separately preserves the work without silently reassigning connected sensors.
+
+## Checks
 
 ```sh
 .venv/bin/python -m pip install -r backend/requirements-test.txt
@@ -39,6 +47,8 @@ npm --prefix dashboard run lint
 npm --prefix dashboard run build
 node --test dashboard/tests/consoleState.test.mjs
 make -C tests/nxp-connectivity test
+# The additional MQTT suite needs Mosquitto on PATH:
+PYTHONPATH=resq-mesh .venv/bin/python -m pytest --import-mode=importlib -q resq-mesh/tests
 ```
 
-For frontend development run the gateway and use `npm --prefix dashboard run dev` in another terminal. The gateway serves the production build. See the [browser checks](docs/CONSOLE_QA.md).
+[Architecture](docs/ARCHITECTURE.md) · [Team handoff](docs/HANDOFF.md) · [NXP evidence](docs/nxp-connectivity/INTEGRATION_REVIEW.md) · [ESP32 bench evidence](docs/ESP32_BENCH.md) · [Energy method](docs/ENERGY_EVIDENCE.md)

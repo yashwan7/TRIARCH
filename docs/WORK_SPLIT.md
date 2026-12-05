@@ -1,5 +1,7 @@
 # TRIARCH team handoff
 
+> Release context: REsq-mesh emergency coordination is the main product. Read [INTEGRATION.md](INTEGRATION.md) for current ownership, branch inclusion and runtime boundaries. Older scenario-specific text below is supporting history.
+
 One hospital room, one local incident record. Ward staff need to see what happened, who still needs to act and whether the data is current. Facilities staff can compare energy on the model fan circuit. Keep every sensor in the inventory. Keep the overview small.
 
 ## Original assignments and review prompts

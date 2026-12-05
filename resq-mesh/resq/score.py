@@ -1,6 +1,7 @@
 """Room Health Score and escalation level: the reference logic.
 
-The ESP32 #1 firmware computes the score with exactly these numbers; the simulator uses this file.
+This is the historical MQTT simulator formula, not the approved physical-node score.
+The actual hardware has MQ135 and MQ7; MQ3 here is a compatibility fixture.
 mq135 and mq3 are RATIOS to the clean-air baseline measured at start-up (1.0 = clean air,
 2.0 = twice the clean-air reading). Ratios make the logic independent of each sensor's raw ADC.
 """

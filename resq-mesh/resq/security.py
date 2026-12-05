@@ -13,6 +13,8 @@ Then HMAC-SHA256(key, buf) with mbedtls, printed as 64 lowercase hex characters.
 """
 import hashlib
 import hmac
+import math
+import re
 import threading
 import time
 
@@ -29,12 +31,36 @@ def sign_sos(p: dict, key: bytes) -> str:
 
 
 def verify_sos(p: dict, key: bytes) -> bool:
+    if not valid_sos_fields(p):
+        return False
     try:
         expected = sign_sos(p, key)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return False
     given = p.get("hmac")
-    return isinstance(given, str) and hmac.compare_digest(expected, given.lower())
+    return (isinstance(given, str) and re.fullmatch(r"[0-9a-fA-F]{64}", given) is not None
+            and hmac.compare_digest(expected, given.lower()))
+
+
+def valid_sos_fields(p: dict) -> bool:
+    """Validate before canonicalization; do not truncate floats into signed integers."""
+    if not isinstance(p, dict):
+        return False
+    bid = p.get("bid")
+    if not isinstance(bid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", bid):
+        return False
+    for name, lo, hi in (("seq", 0, 2**32 - 1), ("ts", 0, 2**32 - 1),
+                         ("severity", 2, 3), ("score", 0, 100), ("inside", 0, 100000)):
+        value = p.get(name)
+        if type(value) is not int or not lo <= value <= hi:
+            return False
+    if p.get("sos_id") != f"{bid}-{p['seq']}" or p.get("hazard") not in ("gas", "fire", "overload", "distress"):
+        return False
+    for name, limit in (("lat", 90), ("lon", 180)):
+        value = p.get(name)
+        if type(value) not in (int, float) or not math.isfinite(value) or not -limit <= value <= limit:
+            return False
+    return True
 
 
 def hash_tag(uid: str, key: bytes) -> str:

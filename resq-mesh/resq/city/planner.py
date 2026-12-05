@@ -12,10 +12,10 @@ from resq import config
 log = logging.getLogger("resq.planner")
 
 HAZARD_WORDS = {
-    "fire": "fire confirmed by flame sensor",
-    "gas": "toxic gas / smoke build-up",
-    "overload": "electrical overload (pre-fire risk), power already cut",
-    "distress": "acoustic distress (alarm or scream) detected",
+    "fire": "reported flame alert (requires inspection)",
+    "gas": "reported relative air-sensor alert (not a gas identification)",
+    "overload": "reported current-threshold alert (isolation unverified)",
+    "distress": "reported distress trigger (not speech or scream recognition)",
 }
 
 
@@ -40,27 +40,29 @@ def facts(inc: dict) -> dict:
 def template_plan(inc: dict) -> str:
     f = facts(inc)
     lines = [
-        f"1. Dispatch: {f['responders']}.",
-        f"2. Hazard: {f['hazard']}; severity {f['severity']}, room health score {f['score']}/100.",
-        f"3. Occupants: {f['inside']} people checked in; search and evacuate, confirm count at the exit.",
-        f"4. Medical: route casualties to {f['hospital']}; pre-alert ICU.",
-        f"5. Blood: notify {f['blood_bank']} to keep O- units ready.",
+        f"1. Simulated unit assignment: {f['responders']}. No real dispatch.",
+        f"2. Input: {f['hazard']}; prototype level {f['severity']}, index {f['score']}/100.",
+        f"3. Reported check-in count: {f['inside']}; not a verified occupancy census.",
+        f"4. Simulated hospital match: {f['hospital']}.",
+        f"5. Simulated O- inventory match: {f['blood_bank']}; no request transmitted.",
     ]
     if inc["hazard"] == "gas":
-        lines.append("6. Crew safety: breathing apparatus on entry; no sparks or ignition sources in the gas zone.")
+        lines.append("6. Gas identity and concentration are unavailable from this relative sensor input.")
     elif inc["hazard"] == "fire":
-        lines.append("6. Crew safety: breathing apparatus on entry; power to the building is already cut at the relay.")
+        lines.append("6. Relay, ventilation and door positions have not been independently verified.")
     elif inc["hazard"] == "overload":
-        lines.append("6. Crew safety: treat wiring as live until isolated at the mains; use a CO2 extinguisher, not water.")
+        lines.append("6. Load isolation has not been independently verified.")
     return "\n".join(lines)
 
 
 def ollama_plan(inc: dict, timeout: float = None):
     f = facts(inc)
     prompt = (
-        "You are an emergency dispatch assistant in India. Write a numbered action plan of at most 6 short "
-        "lines for responders. Use ONLY these facts; do not change the hospital, blood bank or units, and do "
-        "not invent numbers.\n" + "\n".join(f"- {k}: {v}" for k, v in f.items())
+        "Summarize a software emergency-response drill in at most 6 short numbered lines. "
+        "All resources and assignments are simulated; no real dispatch or clinical advice. "
+        "Never claim that power, ventilation or doors changed without feedback. "
+        "Use only these facts; do not change the selected resources or invent numbers.\n"
+        + "\n".join(f"- {k}: {v}" for k, v in f.items())
     )
     try:
         r = httpx.post(f"{config.OLLAMA_URL}/api/generate",

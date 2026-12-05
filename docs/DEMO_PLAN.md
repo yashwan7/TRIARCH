@@ -1,5 +1,7 @@
 # TRIARCH demo and connectivity plan
 
+> Release context: REsq-mesh emergency coordination is the main product. Read [INTEGRATION.md](INTEGRATION.md) for current ownership, branch inclusion and runtime boundaries. Older scenario-specific text below is supporting history.
+
 ## One sentence
 
 TRIARCH shows ward staff whether Room A's sensors and local network are reporting, raises a local response record, and makes each step visible on the UNO Q display and web dashboard.

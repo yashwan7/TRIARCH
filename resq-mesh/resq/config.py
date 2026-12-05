@@ -17,9 +17,11 @@ BUILDING_ID = _env("RESQ_BUILDING", "b1")
 BUILDING_LAT = float(_env("RESQ_LAT", "12.9230"))
 BUILDING_LON = float(_env("RESQ_LON", "77.5150"))
 
-GATEWAY_PORT = int(_env("RESQ_GATEWAY_PORT", "8000"))
-CITY_PORT = int(_env("RESQ_CITY_PORT", "8100"))
-DATA_DIR = _env("RESQ_DATA_DIR", os.path.join(os.path.expanduser("~"), ".resq"))
+# The MQTT lab is separate from the integrated console on port 8000.
+BIND_HOST = _env("RESQ_BIND_HOST", "127.0.0.1")
+GATEWAY_PORT = int(_env("RESQ_GATEWAY_PORT", "8200"))
+CITY_PORT = int(_env("RESQ_CITY_PORT", "8300"))
+DATA_DIR = _env("RESQ_DATA_DIR", os.path.join(os.path.expanduser("~"), ".resq-lab"))
 
 OLLAMA_URL = _env("RESQ_OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = _env("RESQ_OLLAMA_MODEL", "llama3.2:1b")

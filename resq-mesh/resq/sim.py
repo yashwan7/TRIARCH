@@ -1,7 +1,7 @@
-"""Hardware simulator: behaves exactly like FRDM + ESP32 #1 + ESP32 #2 on the network.
+"""Historical MQTT scenario simulator; it does not model the current physical board allocation.
 
 Use it to build and demo the software before the hardware works, and as the REFERENCE the
-firmware must copy (same topics, same JSON, same SOS signing and retry rules).
+MQTT lab uses (topics, JSON, SOS signing and retry rules). Physical firmware follows the root integration guide.
 
 Interactive:   python -m resq.sim
 Scripted demo: python -m resq.sim --script demo
@@ -14,7 +14,6 @@ Commands: n normal | g gas | f fire | o overload | d distress | i person in | x 
 """
 import argparse
 import json
-import random
 import sys
 import threading
 import time
@@ -47,7 +46,7 @@ class Building:
         self.level = 0            # latched escalation level
         self.hazard = None
         self.loud_since = None
-        self.seq = int(time.time()) % 100_000_000  # monotonic across restarts (firmware: NVS counter)
+        self.seq = int(time.time()) % 100_000_000  # lab-only seed; not durable sequence storage
         self.pending = None       # SOS waiting for ack
         self.last_sent_packet = None
         self.acked = threading.Event()
@@ -85,10 +84,9 @@ class Building:
     def readings(self):
         now = time.time()
         k = min(1.0, (now - self.mode_since) / 5.0)  # 5 s ramp so the dashboard shows a curve
-        jitter = lambda s: random.uniform(-s, s)
-        r = {"mq135": 1.0 + jitter(0.04), "mq3": 1.0 + jitter(0.03), "temp": 27.0 + jitter(0.3),
-             "hum": 55.0 + jitter(1), "sound": 30 + jitter(5), "lux": 320 + jitter(10), "flame": False,
-             "amps": 0.6 + jitter(0.03)}
+        # Fixed fixtures: only the documented scenario ramp changes the readings.
+        r = {"mq135": 1.0, "mq3": 1.0, "temp": 27.0,
+             "hum": 55.0, "sound": 30, "lux": 320, "flame": False, "amps": 0.6}
         m = self.mode
         if m == "gas":
             r["mq135"] += 1.6 * k
@@ -98,10 +96,10 @@ class Building:
         elif m == "overload":
             r["amps"] = 0.6 + 1.6 * k
         elif m == "distress":
-            r["sound"] = 95 + jitter(3) if now - self.mode_since < 4 else r["sound"]
+            r["sound"] = 95 if now - self.mode_since < 4 else r["sound"]
         return r
 
-    # ---------- logic (mirror of FRDM + ESP32 firmware) ----------
+    # ---------- historical scenario logic (not current board firmware) ----------
     def tick(self):
         r = self.readings()
         now = time.time()
@@ -133,7 +131,7 @@ class Building:
         if raised:
             self.pub(contract.t_alert(self.bid), {"hazard": hazard, "level": lvl,
                                                   "actions": ACTIONS.get(lvl, []), "ts": int(now)}, qos=1)
-            print(f"\n  [FRDM] level {lvl} ({hazard}) -> {', '.join(ACTIONS.get(lvl, []))}")
+            print(f"\n  [SIMULATED FRDM] level {lvl} ({hazard}) -> {', '.join(ACTIONS.get(lvl, []))}")
             if lvl >= 2:
                 self.new_sos(hazard, lvl, score)
         self.retry_sos()

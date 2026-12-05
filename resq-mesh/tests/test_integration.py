@@ -37,26 +37,48 @@ def stack():
     tmp = tempfile.mkdtemp()
     mport, gport, cport = free_port(), free_port(), free_port()
     conf = os.path.join(tmp, "m.conf")
-    open(conf, "w").write(f"listener {mport} 127.0.0.1\nallow_anonymous true\npersistence false\n")
-    env = {**os.environ, "RESQ_BROKER_PORT": str(mport), "RESQ_GATEWAY_PORT": str(gport),
-           "RESQ_CITY_PORT": str(cport), "RESQ_DATA_DIR": tmp, "RESQ_OLLAMA_URL": "http://127.0.0.1:9",
-           "RESQ_OLLAMA_TIMEOUT": "1", "RESQ_REPLAY_WINDOW": "3", "PYTHONPATH": ROOT}
-    procs = [subprocess.Popen(["mosquitto", "-c", conf], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
-    time.sleep(0.5)
-    for mod in ("resq.gateway", "resq.city"):
-        procs.append(subprocess.Popen([sys.executable, "-m", mod], env=env, cwd=ROOT,
-                                      stdout=open(os.path.join(tmp, mod + ".log"), "w"), stderr=subprocess.STDOUT))
-    wait_http(f"http://127.0.0.1:{gport}/api/state")
-    wait_http(f"http://127.0.0.1:{cport}/api/registry")
-    time.sleep(1)
-    yield {"env": env, "g": f"http://127.0.0.1:{gport}", "c": f"http://127.0.0.1:{cport}", "tmp": tmp}
-    for p in procs[::-1]:
-        p.terminate()
-        try:
-            p.wait(8)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            raise AssertionError("a service did not shut down cleanly")
+    with open(conf, "w") as f:
+        f.write(f"listener {mport} 127.0.0.1\nallow_anonymous true\npersistence false\n")
+    # Isolate from a developer's real broker, keys, proxies and deployment settings.
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT") if k in os.environ}
+    env.update({"RESQ_BROKER": "127.0.0.1", "RESQ_BROKER_PORT": str(mport),
+                "RESQ_BIND_HOST": "127.0.0.1", "RESQ_GATEWAY_PORT": str(gport),
+                "RESQ_CITY_PORT": str(cport), "RESQ_DATA_DIR": tmp,
+                "RESQ_KEY": "integration-test-fixture", "RESQ_OLLAMA_URL": "http://127.0.0.1:9",
+                "RESQ_PROBE_HOST": "127.0.0.1", "RESQ_PROBE_PORT": "9",
+                "RESQ_OLLAMA_TIMEOUT": "1", "RESQ_REPLAY_WINDOW": "3", "PYTHONPATH": ROOT})
+    procs, logs = [], []
+    try:
+        logs.append(open(os.path.join(tmp, "broker.log"), "w"))
+        broker = subprocess.Popen(["mosquitto", "-c", conf], stdout=logs[-1], stderr=subprocess.STDOUT)
+        procs.append(broker)
+        deadline = time.monotonic() + 15
+        while True:
+            if broker.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("Broker failed: " + open(os.path.join(tmp, "broker.log")).read())
+            try:
+                with socket.create_connection(("127.0.0.1", mport), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        for mod in ("resq.gateway", "resq.city"):
+            logs.append(open(os.path.join(tmp, mod + ".log"), "w"))
+            procs.append(subprocess.Popen([sys.executable, "-m", mod], env=env, cwd=ROOT,
+                                          stdout=logs[-1], stderr=subprocess.STDOUT))
+        wait_http(f"http://127.0.0.1:{gport}/api/state")
+        wait_http(f"http://127.0.0.1:{cport}/api/registry")
+        time.sleep(1)
+        yield {"env": env, "g": f"http://127.0.0.1:{gport}", "c": f"http://127.0.0.1:{cport}", "tmp": tmp}
+    finally:
+        for proc in procs[::-1]:
+            proc.terminate()
+            try:
+                proc.wait(8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(3)
+        for log in logs:
+            log.close()
 
 
 def test_fire_sos_end_to_end(stack):

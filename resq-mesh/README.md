@@ -1,88 +1,50 @@
-# REsq-mesh
+# REsq-mesh MQTT transport lab
 
-**Offline-first emergency mesh (Health + Connectivity).** Sensors in a building detect toxic air, fire, electrical overload or distress, act locally in under a second, and send a **signed GPS SOS** to a city control room that picks the right hospital, blood bank and responders, **with zero internet**.
+This is Claude's standalone transport demonstration inside the TRIARCH repository. **The default integrated REsq-mesh application is launched from the [repository root](../README.md).** This lab preserves the MQTT gateway, city console, simulator, reference score, tests and teammate work without replacing the actual board assignments.
 
-```
-FRDM (safety reflex) ──UART── ESP32 #1 (room) ─┐
-                               ESP32 #2 (power, RFID, GPS) ─┤ MQTT over local Wi-Fi
-                                                             ▼
-                              Arduino UNO Q: Mosquitto + gateway dashboard (:8000)
-                                                             │ resq/city/sos ↑ ack ↓
-                                                             ▼
-                              Laptop: REsq-mesh city console (:8100) + Ollama
-```
+## Run locally
 
-Interface details for firmware: **[CONTRACT.md](CONTRACT.md)** (frozen).
+From `TRIARCH/resq-mesh`:
 
-## What's in here
-
-| Path | What it is |
-| --- | --- |
-| `resq/gateway/` | Building gateway (runs on the UNO Q): MQTT intake, SQLite log, SOS verification, internet check, live dashboard `/` and 320×240 view `/mini` |
-| `resq/city/` | City console (laptop): HMAC + replay checks, rule-based triage (hospital, blood bank, responders), resource reservation, ack back to the building, Ollama briefing with rule fallback, Leaflet map |
-| `resq/sim.py` | Full hardware simulator: same topics, JSON and signing as the real boards. Demo with zero hardware |
-| `resq/score.py`, `resq/security.py` | Reference health score, escalation, HMAC and replay logic (the firmware copies these) |
-| `tools/download_tiles.py` | Caches map tiles once, for an offline map |
-| `tests/` | 21 unit tests + end-to-end test (real broker, both servers, simulator) |
-| `team_prompts/` | Antigravity prompts for the three teammates |
-
-## Run everything on one laptop (5 minutes)
-
-```bash
-python3 -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install -r requirements.txt
-# install Mosquitto: Ubuntu/Debian `sudo apt install mosquitto` · Windows/Mac: mosquitto.org/download
-mosquitto -c mosquitto.conf -v          # terminal 1
-python -m resq.gateway                  # terminal 2 -> http://localhost:8000
-python -m resq.city                     # terminal 3 -> http://localhost:8100
-python -m resq.sim                      # terminal 4 -> type i, i, i, then f (fire)
+mosquitto -c mosquitto.conf -v  # terminal 1
+python -m resq.gateway         # terminal 2: http://127.0.0.1:8200
+python -m resq.city            # terminal 3: http://127.0.0.1:8300
+python -m resq.sim             # terminal 4: explicit simulation
 ```
-Simulator keys: `n` normal · `g` gas · `f` fire · `o` overload · `d` distress · `i`/`x` person in/out · `r` warden reset · `forge` (bad signature) · `replay` (wait 30 s after an ack, then resend the old packet) · `q` quit.
-Automatic run: `python -m resq.sim --script demo`. Self-test: `python -m resq.sim --script quick` (prints PASS).
 
-Run tests: `python -m pytest -q` (the end-to-end test needs `mosquitto` on PATH).
+Use a separate terminal for each long-running command. On macOS the broker may be at `/opt/homebrew/opt/mosquitto/sbin/mosquitto`; add that directory to PATH for the tests. No background broker service is required.
 
-## Real deployment (hackathon setup)
+Simulator keys: `n` normal, `g` gas fixture, `f` flame fixture, `o` overload fixture, `d` distress fixture, `i`/`x` simulated check-in/out, `r` reset, `forge`, `replay`, `q`. `python -m resq.sim --script quick` runs the fixed smoke-test sequence. These inputs are deliberately simulated and must not be presented as physical readings.
 
-**Network:** a phone hotspot or router with **mobile data OFF**. Give the UNO Q the fixed IP `192.168.4.10` (DHCP reservation on the router, or a static IP on the UNO Q).
+`python -m pytest --import-mode=importlib -q tests` runs the lab suite, including a real broker/HTTP/WebSocket integration when Mosquitto is available.
 
-**UNO Q (Debian Linux side):**
-```bash
-sudo apt update && sudo apt install -y mosquitto python3-venv
-git clone <your-repo> && cd resq-mesh
-python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
-sudo systemctl stop mosquitto && mosquitto -c mosquitto.conf -d
-export RESQ_KEY='<your secret>' RESQ_LAT=<building lat> RESQ_LON=<building lon>
-python -m resq.gateway
-```
-Open `http://192.168.4.10:8000` on any phone; `http://192.168.4.10:8000/mini` on a small screen.
+## Runtime boundaries
 
-**City laptop:**
-```bash
-export RESQ_BROKER=192.168.4.10 RESQ_KEY='<same secret>'
-python -m resq.city            # http://localhost:8100
-```
-Optional AI briefing: install Ollama, then `ollama pull llama3.2:1b` **the night before** (it needs internet once). If Ollama is off or slow (> 8 s), the console uses the rule template and labels it.
-Offline map: `python tools/download_tiles.py --lat <venue lat> --lon <venue lon> --km 4` once, with internet.
+| Component | Default | Meaning |
+|---|---|---|
+| Broker | 127.0.0.1:1883 | Loopback software lab, anonymous MQTT |
+| Building gateway | 127.0.0.1:8200 | Lab snapshots, event log and compact browser page |
+| City console | 127.0.0.1:8300 | Simulated resource matching and acknowledgement |
+| Database directory | ~/.resq-lab | Separate from the integrated gateway databases |
+| Key | development fixture | `RESQ_KEY` replaces it; never commit device keys |
+| Coordinates | fixture at 12.9230, 77.5150 | `RESQ_LAT`/`RESQ_LON` are explicit configuration, not a GPS measurement |
 
-## Environment variables
+`RESQ_BROKER`, `RESQ_BROKER_PORT`, `RESQ_BUILDING`, `RESQ_GATEWAY_PORT`, `RESQ_CITY_PORT`, `RESQ_DATA_DIR` and `RESQ_BIND_HOST` configure the processes. A real LAN installation requires its own authenticated transport/access setup; do not treat the supplied localhost configuration as a physical deployment recipe.
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `RESQ_BROKER` / `RESQ_BROKER_PORT` | `127.0.0.1` / `1883` | MQTT broker |
-| `RESQ_KEY` | `hackbites-dev-key-change-me` | shared HMAC key (**change it**) |
-| `RESQ_BUILDING` | `b1` | building id |
-| `RESQ_LAT` / `RESQ_LON` | `12.9230` / `77.5150` | registered building location (placeholder) |
-| `RESQ_GATEWAY_PORT` / `RESQ_CITY_PORT` | `8000` / `8100` | web ports |
-| `RESQ_OLLAMA_URL` / `RESQ_OLLAMA_MODEL` / `RESQ_OLLAMA_TIMEOUT` | `http://127.0.0.1:11434` / `llama3.2:1b` / `8` | local LLM |
-| `RESQ_REPLAY_WINDOW` | `30` | seconds of silence after which an old packet copy counts as a replay |
-| `RESQ_DATA_DIR` | `~/.resq` | SQLite logs |
+Optional Ollama uses `RESQ_OLLAMA_URL`, `RESQ_OLLAMA_MODEL` and `RESQ_OLLAMA_TIMEOUT`. Generated summaries are labelled AI and remain unvalidated text. If unavailable, a deterministic summary reports the simulated decisions. Neither path establishes actuator feedback or a medical recommendation.
 
-## Honest limits (say these to judges)
+## Compatibility and evidence
 
-- Hospital, blood-bank and responder data are a **simulated registry** (`resq/city/data/registry.json`). A real deployment would connect to hospital information systems and state blood-bank portals.
-- A citywide link without internet needs long-range radio (LoRa gateways) or an SMS fallback; the demo uses a local network to stand in for it.
-- MQ sensors measure **relative** change against a clean-air baseline, not calibrated ppm.
-- ETA assumes a straight-line distance at 25 km/h city speed.
+- [CONTRACT.md](CONTRACT.md) describes **this simulator's v1 wire format**, not a frozen physical firmware contract. The integrated REST API has different signatures and fields.
+- Actual boards and ownership are in [the integration review](../docs/INTEGRATION.md). NXP remains the connectivity processor. MQ3 and vent/door servos in this simulator are historical fixtures. MQ7 calibration and heater control need separate review.
+- Hospitals, blood banks, units and capacity in `registry.json` are simulated. Assignment and acknowledgement are local software messages; no hospital or vehicle is contacted.
+- Replay state and resource reservations are in process memory. SQLite is an event log, not complete crash recovery. An old SOS can be accepted after process restart; this must be fixed before unattended deployment.
+- The lab's 30-second quiet-gap rule can reject a legitimate retry after a long outage. It does not prove indefinite offline delivery.
+- Node-online messages are unverified observations. A recent signature proves possession of a shared key, not sensor calibration or actuator movement.
+- Map tiles are optional. The default integrated console already includes an offline street layer. For this lab, use licensed offline tiles in `resq/city/tiles` or a source explicitly permitting downloads. Standard OpenStreetMap raster servers prohibit prefetching: [tile policy](https://operations.osmfoundation.org/policies/tiles/). The download helper now requires an explicit permitted source.
 
-Open-source libraries used: FastAPI, Uvicorn, paho-mqtt, httpx, Chart.js (MIT), Leaflet (BSD-2), Mosquitto (EPL/EDL), OpenStreetMap tiles (ODbL; attribution shown on the map).
+Libraries retain their bundled licenses. No hardware response-time, citywide connectivity, medical outcome or model-accuracy claim is established by these software tests.

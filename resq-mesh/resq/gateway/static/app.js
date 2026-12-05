@@ -39,7 +39,7 @@ function renderPower(p) {
 
 function renderPeople(p) {
   if (!p) return;
-  $("inside").textContent = p.inside ?? 0;
+  $("inside").textContent = p.inside ?? "—";
   if (p.event) $("lastTap").textContent = `last: ${p.event} · tag #${esc(p.tag_hash)} · ${time(p.ts)}`;
 }
 

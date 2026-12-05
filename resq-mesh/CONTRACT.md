@@ -1,6 +1,6 @@
-# REsq-mesh interface contract (v1.0, frozen)
+# REsq-mesh MQTT simulator contract (v1.0 compatibility format)
 
-Every board, the gateway, the city console and the simulator must match this file **exactly**.
+**Scope: the standalone software lab only.** This file does not authorize hardware rewiring. The integrated REST path and actual ESP32/NXP roles are defined in [the integration review](../docs/INTEGRATION.md). The historical FRDM safety-core, MQ3 and servo actions below describe simulator fixtures; they are not implemented on the connected boards. Do not copy these actuator assumptions into firmware.
 If any field must change, change it here first and tell all four people.
 Reference implementation of every rule below: `resq/sim.py`, `resq/score.py`, `resq/security.py`.
 
@@ -9,7 +9,7 @@ Reference implementation of every rule below: `resq/sim.py`, `resq/score.py`, `r
 | Item | Value |
 | --- | --- |
 | Wi-Fi | Local hotspot/router, **internet NOT required** |
-| MQTT broker | Mosquitto on the UNO Q, fixed IP `192.168.4.10`, port `1883`, no auth (use `mosquitto.conf`) |
+| MQTT broker | Local lab broker at `127.0.0.1:1883` (use `mosquitto.conf`); UNO Q LAN deployment pending |
 | Building ID | `b1` |
 | Encoding | UTF-8 JSON, one object per MQTT message, no trailing newline |
 
@@ -33,14 +33,14 @@ Field meanings:
 - `ts`: seconds. Use GPS epoch time when the GPS has a fix, otherwise seconds since boot. The servers stamp their own receive time, so `ts` is informational.
 - `hazard`: one of `gas`, `fire`, `overload`, `distress` (`reset` only in alerts).
 
-## 3. Room Health Score and escalation (computed on the FRDM)
+## 3. Historical simulator score and escalation (not physical FRDM firmware)
 
 ```
 penalty(v, good, bad, max) = 0 if v <= good; max if v >= bad; else max*(v-good)/(bad-good)
 score = 0 if flame else clamp(floor(100 - penalty(mq135,1.2,2.0,55) - penalty(mq3,1.2,2.0,45) - penalty(temp,32,45,25) + 0.5), 0, 100)
 bands: >= 70 safe, 50-69 warn, < 50 danger
 ```
-`temp` comes from ESP32 #1 over UART; if none for 5 s, use 27.0.
+The simulator supplies explicit fixture temperatures. Physical code must report missing/stale temperature as unavailable; never substitute 27 °C.
 
 | Level | Condition | Debounce | Local actions (FRDM only) | Latched? |
 | --- | --- | --- | --- | --- |
@@ -74,9 +74,9 @@ Distress = ESP32 #1 sound > 85 for 2 s continuous. Overload = ESP32 #2 current >
 - Retry: re-send the **identical** packet every 5 s until an ack with the same `sos_id` arrives; then show `Help coming · ETA <eta_min> min` on the OLED. If the level rises (2 → 3) while waiting, send a NEW SOS (new seq) instead.
 - The console rejects: wrong HMAC, unknown hazard, missing field, a lower/reused `seq`, and a copy of an old packet arriving after 30 s of silence (replay).
 
-## 5. UART link FRDM ↔ ESP32 #1
+## 5. Superseded UART proposal — do not wire this route
 
-115200 baud, 8N1, 3.3 V TTL, FRDM TX → ESP32 RX (GPIO16), FRDM RX ← ESP32 TX (GPIO17), common GND.
+The following JSON is historical simulator design context only. The actual NXP link is UNO Q ↔ MCU-Link VCOM using `TRIARCH-LINK/1` and `TRIARCH-PRED/1`; see `../docs/nxp-connectivity/`. No FRDM-to-ESP UART pin allocation is approved here.
 One JSON object per line, terminated by `\n`, max 200 bytes.
 
 FRDM → ESP32 #1, every 500 ms and immediately on any level change:
@@ -94,4 +94,4 @@ ESP32 #1 marks `resq/b1/frdm/status` = `offline` if no FRDM line for 3 s, `onlin
 
 ## 6. Privacy
 
-RFID UIDs never leave ESP32 #2. Only `tag_hash` = first 16 hex chars of HMAC-SHA256(key, UID in uppercase hex) is published. People tap in only with consent; the dashboard shows counts, not identities.
+The real RC522 is on ESP32 A. For this lab, RFID UIDs must never leave the node. Only `tag_hash` = first 16 hex chars of HMAC-SHA256(key, UID in uppercase hex) is published. People tap in only with consent; the dashboard shows counts, not identities.

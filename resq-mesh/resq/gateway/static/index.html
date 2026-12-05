@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<p role="note">MQTT software lab · Inputs are unverified until hardware integration. Resource assignments and actuator actions are demonstrations; no real dispatch.</p>
 <header>
   <h1>REsq-mesh · Building <span id="bid">-</span></h1>
   <span id="internet" class="pill">Internet: checking</span>
@@ -17,7 +18,7 @@
 <main>
   <section>
     <div class="card gauge">
-      <h2>Room Health Score</h2>
+      <h2>Prototype room index</h2>
       <svg viewBox="0 0 240 150" aria-label="Health score gauge">
         <path d="M20 130 A100 100 0 0 1 220 130" fill="none" stroke="#2a3542" stroke-width="18" stroke-linecap="round"/>
         <path id="arc" d="M20 130 A100 100 0 0 1 220 130" fill="none" stroke="#2fbf71" stroke-width="18"
@@ -28,7 +29,7 @@
     </div>
     <div class="card" style="margin-top:16px">
       <h2>People inside (RFID, consented)</h2>
-      <div class="big" id="inside">0</div>
+      <div class="big" id="inside">—</div>
       <div class="t" id="lastTap" style="color:var(--quiet);font-size:12px;margin-top:6px">no taps yet</div>
     </div>
     <div class="card" style="margin-top:16px">
@@ -44,7 +45,7 @@
       <h2>Sensors</h2>
       <div class="grid" style="grid-template-columns:repeat(3,1fr)">
         <div class="metric"><div class="k">Smoke / toxic air</div><div class="v" id="mq135">-</div><div class="u">x clean-air (MQ135)</div></div>
-        <div class="metric"><div class="k">Chemical fumes</div><div class="v" id="mq3">-</div><div class="u">x clean-air (MQ3)</div></div>
+        <div class="metric"><div class="k">Legacy MQ3 fixture</div><div class="v" id="mq3">-</div><div class="u">Simulation only · not fitted</div></div>
         <div class="metric"><div class="k">Flame</div><div class="v" id="flame">-</div><div class="u">IR flame sensor</div></div>
         <div class="metric"><div class="k">Temperature</div><div class="v" id="temp">-</div><div class="u">°C (DHT11)</div></div>
         <div class="metric"><div class="k">Humidity</div><div class="v" id="hum">-</div><div class="u">% (DHT11)</div></div>

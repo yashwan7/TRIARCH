@@ -1,5 +1,7 @@
 # TRIARCH Command console
 
+> Release context: REsq-mesh emergency coordination is the main product. Read [INTEGRATION.md](INTEGRATION.md) for current ownership, branch inclusion and runtime boundaries. Older scenario-specific text below is supporting history.
+
 The default dashboard at `/` is the TRIARCH Command console. It uses the same local gateway, SQLite history and hash-chained ledger as the hospital console. Open the isolated simulation with `/?mode=demo`. The original hospital console stays at `/?classic=1`, the compact display at `/kiosk`, and the engineering view at `/?mode=demo&tools=1`.
 
 | View | What it shows | Gateway endpoints |

@@ -33,7 +33,7 @@ class State:
         self.lock = threading.Lock()
         self.env = None
         self.power = None
-        self.people = {"inside": 0}
+        self.people = {"inside": None}
         self.nodes = {n: {"status": "unknown", "last_seen": None} for n in contract.NODES}
         self.alerts = collections.deque(maxlen=50)
         self.sos = collections.OrderedDict()
@@ -60,7 +60,7 @@ class State:
         out = {}
         for name, n in self.nodes.items():
             status = n["status"]
-            if status == "online" and n["last_seen"] and now - n["last_seen"] > NODE_TIMEOUT_S and name != "frdm":
+            if status == "online" and n["last_seen"] and now - n["last_seen"] > NODE_TIMEOUT_S:
                 status = "stale"
             out[name] = {"status": status, "last_seen": n["last_seen"]}
         return out
@@ -80,6 +80,12 @@ def _touch(node):
 
 
 def on_message(topic: str, data):
+    if topic == contract.t_env(B) and not contract.valid_environment(data):
+        log.warning("Rejected malformed environment frame")
+        return
+    # Filter before persistence as well as before browser publication.
+    if topic == contract.t_people(B) and isinstance(data, dict):
+        data = {k: data.get(k) for k in ("inside", "event", "tag_hash", "ts")}
     if store:
         store.add(topic, data)
     if topic == contract.t_env(B) and isinstance(data, dict):

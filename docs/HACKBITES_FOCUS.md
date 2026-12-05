@@ -1,5 +1,7 @@
 # Five minutes with TRIARCH
 
+> Release context: REsq-mesh emergency coordination is the main product. Read [INTEGRATION.md](INTEGRATION.md) for current ownership, branch inclusion and runtime boundaries. Older scenario-specific text below is supporting history.
+
 **Theme · Health**
 A ward team can receive a room SOS, acknowledge it and leave a verifiable record for the next shift while internet access is down. The same gateway lets facilities staff compare one model fan's energy use.
 

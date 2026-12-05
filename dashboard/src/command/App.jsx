@@ -22,9 +22,9 @@ const Copilot = lazy(() => import("./views/Copilot"));
 
 const NAV = [
   ["city", "City Command", MapIcon],
-  ["air", "BreatheNet", Wind],
   ["response", "Emergency Response", Siren],
-  ["carbon", "Carbon Desk", Leaf],
+  ["air", "BreatheNet", Wind],
+  ["carbon", "Energy evidence", Leaf],
   ["trust", "Trust & Ledger", ShieldCheck],
   ["copilot", "AI Copilot", Sparkles],
 ];
@@ -114,8 +114,8 @@ function Shell() {
         <div className="cx-brand">
           <Logo />
           <div>
-            <b>TRIARCH</b>
-            <small>Infrastructure command</small>
+            <b>REsq-mesh</b>
+            <small>Emergency command · TRIARCH</small>
           </div>
         </div>
         <div className="cx-navlabel">Operations</div>
